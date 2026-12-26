@@ -255,9 +255,11 @@ class ModelView extends GetView<ModelController> {
       } else if (inference.isModelLoaded.value) {
         name = inference.loadedModelName.value;
         final gpu = inference.gpuName.value;
-        meta = inference.isGpuAccelerated.value
-            ? 'Loaded · GPU${gpu.isEmpty ? '' : ' · $gpu'}'
-            : 'Loaded · CPU';
+        meta = inference.loadedModelRuntime.value == 'npu_llm'
+            ? 'Loaded · NPU · PTE'
+            : inference.isGpuAccelerated.value
+                ? 'Loaded · GPU${gpu.isEmpty ? '' : ' · $gpu'}'
+                : 'Loaded · CPU';
         icon = Icons.memory_rounded;
       } else {
         return const SizedBox.shrink();

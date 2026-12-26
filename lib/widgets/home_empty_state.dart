@@ -186,9 +186,33 @@ class _Greeting extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Column(children: [
       if (!compact) ...[
-        Image.asset('assets/icons/appicon.png', width: 44, height: 44),
+        Container(
+          width: 60,
+          height: 60,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: isDark ? 0.20 : 0.70),
+              width: 0.9,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFF0A84FF)
+                    .withValues(alpha: isDark ? 0.28 : 0.18),
+                blurRadius: 20,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(17),
+            child: Image.asset('assets/icons/appicon.png',
+                width: 60, height: 60, fit: BoxFit.cover),
+          ),
+        ),
         const SizedBox(height: 18),
       ],
       Text(
