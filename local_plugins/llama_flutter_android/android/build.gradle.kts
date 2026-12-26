@@ -85,6 +85,7 @@ android {
         cmake {
             path = file("CMakeLists.txt")
             version = "3.22.1"
+            buildStagingDirectory = file("${rootProject.layout.buildDirectory.get().asFile}/x")
         }
     }
 

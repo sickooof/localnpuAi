@@ -22,6 +22,7 @@ import '../services/hive_service.dart';
 import '../services/inference_service.dart';
 import '../services/cloud_service.dart';
 import '../services/local_image_service.dart';
+import '../services/nightmare_sd_service.dart';
 import '../services/app_log_service.dart';
 import '../services/image_generation_notification_service.dart';
 import '../services/document_extractor_service.dart';
@@ -566,6 +567,14 @@ class ChatController extends GetxController {
     }
   }
 
+  Future<void> triggerImagine(String prompt) async {
+    final cleaned = prompt.trim();
+    if (cleaned.isEmpty || isLoading.value || isStreaming.value) return;
+    textController.text = '/imagine $cleaned';
+    inputText.value = '/imagine $cleaned';
+    await sendMessage();
+  }
+
   Future<void> sendMessage() async {
     if (isLoading.value || isStreaming.value) return;
 
@@ -678,19 +687,101 @@ class ChatController extends GetxController {
           'local';
 
       String rawResponse;
+      String? outImagePath;
 
-      // Build conversation history
-      final history = messages
-          .where((m) => m.role == 'user' || m.role == 'assistant')
-          .map((m) => {
-                'role': m.role,
-                'content': m.role == 'assistant'
-                    ? splitThoughtTags(m.content).answer
-                    : m.content,
-              })
-          .toList();
+      final imagineMatch =
+          RegExp(r'^/(?:imagine|img)\s+(.+)$', caseSensitive: false, dotAll: true)
+              .firstMatch(text.trim());
 
-      if (inferenceMode == 'local') {
+      if (imagineMatch != null &&
+          Get.isRegistered<NightmareSdService>() &&
+          Get.find<NightmareSdService>().isSupported) {
+        final imaginePrompt = imagineMatch.group(1)!.trim();
+        final nightmare = Get.find<NightmareSdService>();
+        final imageNotifications =
+            Get.find<ImageGenerationNotificationService>();
+        imageGenStep.value = 0;
+        imageGenTotal.value = 0;
+        imageGenEstimatedSecs.value = 0;
+        imageGenStartTime.value = DateTime.now();
+        imageGenDecoding.value = false;
+        streamingResponse.value = 'Starting Hexagon NPU SD backend...';
+
+        await imageNotifications.start(
+          modelName: nightmare.selectedModelId.value.isNotEmpty
+              ? nightmare.selectedModelId.value
+              : 'Nightmare NPU',
+          backend: 'HEXAGON NPU',
+          steps: nightmare.selectedSteps.value,
+          sizeLabel:
+              '${nightmare.selectedWidth.value}x${nightmare.selectedHeight.value}',
+        );
+
+        try {
+          final result = await nightmare.generateImage(
+            prompt: imaginePrompt,
+            steps: nightmare.selectedSteps.value,
+            width: nightmare.selectedWidth.value,
+            height: nightmare.selectedHeight.value,
+            seed: nightmare.selectedSeed.value,
+            onProgress: (step, total, status) {
+              if (generationId != _generationSerial) return;
+              imageGenStep.value = step;
+              if (total > 0) imageGenTotal.value = total;
+              if (total > 0 && step >= total) {
+                imageGenDecoding.value = true;
+                imageNotifications.decoding();
+              }
+              if (status.isNotEmpty) {
+                streamingResponse.value = status;
+              }
+              if (step > 0 && total > 0 && step < total) {
+                final start = imageGenStartTime.value;
+                if (start != null) {
+                  final elapsed = DateTime.now().difference(start).inMilliseconds;
+                  imageGenEstimatedSecs.value =
+                      ((elapsed / step) * (total - step) / 1000).ceil();
+                }
+              }
+              imageNotifications.update(
+                step: step,
+                total: total,
+                etaSeconds: imageGenEstimatedSecs.value,
+                elapsedSeconds: imageGenStartTime.value == null
+                    ? 0
+                    : DateTime.now()
+                        .difference(imageGenStartTime.value!)
+                        .inSeconds,
+              );
+              _scrollToBottom();
+            },
+          );
+          if (generationId != _generationSerial) return;
+          final genDurationMs = result.durationMs > 0
+              ? result.durationMs
+              : (imageGenStartTime.value != null
+                  ? DateTime.now()
+                      .difference(imageGenStartTime.value!)
+                      .inMilliseconds
+                  : 0);
+          await imageNotifications.complete(durationMs: genDurationMs);
+          outImagePath = result.imagePath;
+          rawResponse = '[IMAGE_BASE64]${result.imageBase64}';
+        } catch (e) {
+          await imageNotifications.failed();
+          if (generationId != _generationSerial) return;
+          rawResponse = '❌ Hexagon NPU /imagine failed: $e';
+        }
+      } else {
+        // Build clean, bounded conversation history (excluding /imagine turns,
+        // generated image replies, empty turns, and turns beyond n_ctx).
+        final history = _buildLlmHistory(
+          currentPrompt: effectiveText,
+          currentUserMsgId: userMsg.id,
+          inferenceMode: inferenceMode,
+        );
+
+        if (inferenceMode == 'local') {
         final localImage = Get.find<LocalImageService>();
 
         if (localImage.isModelLoaded.value) {
@@ -822,6 +913,7 @@ class ChatController extends GetxController {
           },
         );
       }
+      }
 
       if (thoughtStartedAt != null && thoughtDurationSeconds == null) {
         thoughtDurationSeconds =
@@ -859,6 +951,7 @@ class ChatController extends GetxController {
         role: 'assistant',
         content: rawResponse,
         imageBase64: outImageBase64,
+        imagePath: outImagePath,
         tokensPerSec: tps,
         thoughtDurationSeconds: thoughtDurationSeconds,
         imageGenDurationMs: genDurationMs,
@@ -928,6 +1021,9 @@ class ChatController extends GetxController {
     imageGenDecoding.value = false;
     _batchCancelled = true;
     unawaited(Get.find<InferenceService>().stopGeneration());
+    if (Get.isRegistered<NightmareSdService>()) {
+      unawaited(Get.find<NightmareSdService>().stopGeneration());
+    }
     Get.find<LocalImageService>().cancelGeneration();
     Get.find<CloudService>().cancel();
   }
@@ -1012,6 +1108,84 @@ class ChatController extends GetxController {
     return settings.effectiveSystemPromptForModel(
       modelName,
     );
+  }
+
+  /// Builds sanitized LLM conversation history:
+  /// - drops `/imagine` / `/img` user prompts and generated-image assistant replies
+  /// - drops turns whose effective text is empty (e.g., interrupted thinking or
+  ///   image-only turns on text-only GGUF models without a vision projector)
+  /// - guards `n_ctx` overflow by trimming older turns from the front.
+  List<Map<String, String>> _buildLlmHistory({
+    required String currentPrompt,
+    required String currentUserMsgId,
+    required String inferenceMode,
+  }) {
+    final inference = Get.find<InferenceService>();
+    final settings = Get.find<SettingsController>();
+    final visionReady = inferenceMode == 'cloud' ||
+        inference.loadedModelRuntime.value == 'litert' ||
+        inference.isVisionLoaded.value;
+
+    final cleaned = <Map<String, String>>[];
+    final imagineCmdRegex = RegExp(r'^/(?:imagine|img)(?:\s|$)', caseSensitive: false);
+
+    for (final m in messages) {
+      if (m.id == currentUserMsgId) continue;
+      if (m.role != 'user' && m.role != 'assistant') continue;
+
+      final rawTrimmed = m.content.trim();
+      if (m.role == 'user') {
+        if (imagineCmdRegex.hasMatch(rawTrimmed)) continue;
+        final hasAttachmentImage =
+            (m.imagePath != null && m.imagePath!.isNotEmpty) ||
+            (m.imageBase64 != null && m.imageBase64!.isNotEmpty);
+        if (rawTrimmed.isEmpty) continue;
+        if (hasAttachmentImage &&
+            !visionReady &&
+            rawTrimmed == _defaultAttachmentPrompt('image')) {
+          continue;
+        }
+        cleaned.add({'role': 'user', 'content': rawTrimmed});
+      } else {
+        // Exclude generated-image turns from /imagine or SD/local image gen
+        final isGeneratedImageTurn = m.imageGenDurationMs != null ||
+            (m.imagePath != null && m.imagePath!.isNotEmpty) ||
+            (m.imageBase64 != null && m.imageBase64!.isNotEmpty) ||
+            rawTrimmed.startsWith('[IMAGE_BASE64]') ||
+            rawTrimmed == 'Here is your generated image:' ||
+            rawTrimmed.startsWith('❌ Hexagon NPU /imagine failed:') ||
+            rawTrimmed.startsWith('❌ Error:');
+        if (isGeneratedImageTurn) continue;
+
+        final answer = splitThoughtTags(m.content).answer.trim();
+        if (answer.isEmpty) continue;
+        cleaned.add({'role': 'assistant', 'content': answer});
+      }
+    }
+
+    if (inferenceMode != 'local') return cleaned;
+
+    final nCtx = inference.contextTokensTotal.value > 0
+        ? inference.contextTokensTotal.value
+        : settings.contextSize.value;
+    if (nCtx <= 0) return cleaned;
+
+    int estTokens(String s) => (s.length / 3.2).ceil() + 14;
+    final replyReserve = settings.maxTokens.value.clamp(256, nCtx ~/ 2);
+    final sysAndCurrent =
+        estTokens(_effectiveSystemPrompt) + estTokens(currentPrompt) + 32;
+    final historyBudget = ((nCtx - replyReserve) * 0.85).floor() - sysAndCurrent;
+    if (historyBudget <= 0) return const [];
+
+    final keptReversed = <Map<String, String>>[];
+    var used = 0;
+    for (var i = cleaned.length - 1; i >= 0; i--) {
+      final turnTokens = estTokens(cleaned[i]['content'] ?? '');
+      if (used + turnTokens > historyBudget) break;
+      used += turnTokens;
+      keptReversed.add(cleaned[i]);
+    }
+    return keptReversed.reversed.toList();
   }
 
   String _attachmentTypeForExtension(String extension) {

@@ -2,6 +2,8 @@ class AiModel {
   static const runtimeLlama = 'llama';
   static const runtimeLiteRt = 'litert';
   static const runtimeSd = 'sd';
+  static const runtimeNpuLlm = 'npu_llm';
+  static const runtimeNightmareSd = 'nightmare_sd';
 
   static bool hasVisionMarker(String value) {
     final lower = value.toLowerCase();
@@ -88,6 +90,7 @@ class AiModel {
   static String runtimeFromFilename(String filename, {String? template}) {
     final lower = filename.toLowerCase();
     if (lower.endsWith('.litertlm')) return runtimeLiteRt;
+    if (lower.endsWith('.pte')) return runtimeNpuLlm;
     if (lower.endsWith('.safetensors') || template == runtimeSd) {
       return runtimeSd;
     }

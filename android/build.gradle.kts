@@ -16,6 +16,15 @@ subprojects {
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 }
 subprojects {
+    if (project.name == "file_picker") {
+        pluginManager.withPlugin("com.android.library") {
+            if (!plugins.hasPlugin("org.jetbrains.kotlin.android")) {
+                apply(plugin = "org.jetbrains.kotlin.android")
+            }
+        }
+    }
+}
+subprojects {
     project.evaluationDependsOn(":app")
 }
 

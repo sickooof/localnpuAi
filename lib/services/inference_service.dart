@@ -5,6 +5,8 @@ import '../core/constants.dart';
 import 'device_info_service.dart';
 import 'app_log_service.dart';
 import 'cluster_service.dart';
+import 'npu_llm_service.dart';
+import 'nightmare_sd_service.dart';
 import 'stop_sequence_filter.dart';
 
 // Conditionally import llama_flutter_android — only on Android
@@ -89,6 +91,59 @@ class InferenceService extends GetxService {
 
     try {
       final runtime = _runtimeFor(modelPath, modelRuntime);
+      if (runtime == 'npu_llm') {
+        if (!Get.isRegistered<NpuLlmService>() ||
+            !Get.find<NpuLlmService>().isSupported) {
+          return 'ERROR: ExecuTorch QNN NPU runtime is only available on Android.';
+        }
+        await unloadModel();
+        isLoadingModel.value = true;
+        loadingModelName.value = modelName ?? modelPath.split('/').last;
+        modelLoadProgress.value = 0.2;
+
+        final contextSize = (_hive.getSetting<int>(
+                  AppConstants.keyContextSize,
+                  defaultValue: 512,
+                ) ??
+                512)
+            .clamp(128, 1024);
+
+        final npu = Get.find<NpuLlmService>();
+        final ok = await npu.loadModel(
+          modelPath: modelPath,
+          nCtx: contextSize,
+        );
+        if (!ok) {
+          isModelLoaded.value = false;
+          isLoadingModel.value = false;
+          loadingModelName.value = '';
+          modelLoadProgress.value = 0.0;
+          final reason = npu.lastLoadError.value.trim();
+          return reason.isNotEmpty
+              ? 'ERROR: $reason'
+              : 'ERROR: ExecuTorch NPU runner failed to load .pte bundle at $modelPath.';
+        }
+
+        final activeModelName = modelName ?? modelPath.split('/').last;
+        isModelLoaded.value = true;
+        isLoadingModel.value = false;
+        loadingModelName.value = '';
+        modelLoadProgress.value = 1.0;
+        loadedModelName.value = activeModelName;
+        loadedModelRuntime.value = 'npu_llm';
+        loadedBackend.value = 'npu';
+        gpuName.value = 'Qualcomm Hexagon NPU (ExecuTorch QNN)';
+        gpuLayersUsed.value = 0;
+        isGpuAccelerated.value = true;
+        contextTokensUsed.value = 0;
+        contextTokensTotal.value = contextSize;
+
+        await _hive.setSetting(AppConstants.keyLocalModelPath, modelPath);
+        await _hive.setSetting(AppConstants.keyLocalModelName, activeModelName);
+        await _hive.setSetting(AppConstants.keyLocalModelRuntime, 'npu_llm');
+        await _hive.setSetting(AppConstants.keyLocalModelBackend, 'npu');
+        return 'Loaded on Hexagon NPU via ExecuTorch QNN (qnn_llama_runner).';
+      }
       final isLiteRt = runtime == 'litert';
       final liteRtMode = _hive.getSetting<String>(
             AppConstants.keyLiteRtPerformanceMode,
@@ -102,11 +157,30 @@ class InferenceService extends GetxService {
       final cpuOnly = liteRtMode == 'cpu_safe';
       final forceLiteRtCpu = isLiteRt && cpuOnly;
       final shouldTryLiteRtGpu = isLiteRt && !cpuOnly;
-      final allowGgufGpu = !isLiteRt && !cpuOnly;
-      // Clear crash state left by older versions of the app.
+      final ggufGpuCrashedPreviously = _hive.getSetting<bool>(
+            AppConstants.keyGgufGpuPending,
+            defaultValue: false,
+          ) ??
+          false;
+      if (!isLiteRt && liteRtMode == 'auto_fast' && ggufGpuCrashedPreviously) {
+        Get.find<AppLogService>().warning(
+          'Previous GGUF Vulkan session exited unexpectedly — using CPU for Auto fast safety',
+        );
+      }
+      final allowGgufGpu = !isLiteRt &&
+          !cpuOnly &&
+          !(liteRtMode == 'auto_fast' && ggufGpuCrashedPreviously);
+      final qnnActive = (Get.isRegistered<NpuLlmService>() &&
+              Get.find<NpuLlmService>().isInitialized.value) ||
+          (Get.isRegistered<NightmareSdService>() &&
+              Get.find<NightmareSdService>().qnnRuntimeReady.value);
+      // Clear LiteRT pending state left by older versions of the app;
+      // GGUF pending stays armed while a GPU-offloaded GGUF is running.
       await _hive.setSetting(AppConstants.keyLiteRtGpuCrashDetected, false);
       await _hive.setSetting(AppConstants.keyLiteRtGpuLoadPending, false);
-      await _hive.setSetting(AppConstants.keyGgufGpuPending, false);
+      if (!allowGgufGpu) {
+        await _hive.setSetting(AppConstants.keyGgufGpuPending, false);
+      }
 
       await unloadModel();
       isLoadingModel.value = true;
@@ -153,6 +227,7 @@ class InferenceService extends GetxService {
         tryLiteRtGpu: shouldTryLiteRtGpu,
         enableLiteRtVision: enableLiteRtVision,
         allowGgufGpu: allowGgufGpu && clusterWorkers == 0,
+        qnnActive: qnnActive,
         mmprojPath: mmprojPath,
       );
 
@@ -198,6 +273,12 @@ class InferenceService extends GetxService {
           AppConstants.keyLocalModelRuntime, loadedModelRuntime.value);
       await _hive.setSetting(
           AppConstants.keyLocalModelBackend, loadedBackend.value);
+      if (loadedModelRuntime.value == 'llama') {
+        await _hive.setSetting(
+          AppConstants.keyGgufGpuPending,
+          result.gpuLayers > 0 || result.backend == 'gpu',
+        );
+      }
 
       if (isLiteRt) {
         await _hive.setSetting('last_loaded_context_size', finalContextSize);
@@ -221,6 +302,11 @@ class InferenceService extends GetxService {
   }
 
   Future<void> unloadModel() async {
+    if (loadedModelRuntime.value == 'npu_llm' &&
+        Get.isRegistered<NpuLlmService>()) {
+      await stopGeneration();
+      await Get.find<NpuLlmService>().unloadModel();
+    }
     final engine = _engine;
     _engine = null;
     if (Get.isRegistered<ClusterService>()) {
@@ -242,6 +328,7 @@ class InferenceService extends GetxService {
     contextTokensUsed.value = 0;
     contextTokensTotal.value = 0;
     _sessionNativeRuntime = '';
+    await _hive.setSetting(AppConstants.keyGgufGpuPending, false);
   }
 
   Future<String> generate({
@@ -255,7 +342,12 @@ class InferenceService extends GetxService {
     List<String> stopSequences = const [],
     void Function(String token)? onToken,
   }) async {
-    if (!supportsLocalInference || _engine == null || !isModelLoaded.value) {
+    if (loadedModelRuntime.value == 'npu_llm') {
+      if (!Get.isRegistered<NpuLlmService>() ||
+          !Get.find<NpuLlmService>().isModelLoaded.value) {
+        return 'ERROR: No NPU LLM (.pte) bundle is currently loaded.';
+      }
+    } else if (!supportsLocalInference || _engine == null || !isModelLoaded.value) {
       return 'ERROR: No model loaded. Go to Models tab to download and load one.';
     }
 
@@ -313,7 +405,28 @@ class InferenceService extends GetxService {
           ? (maxTokens < settingMaxTokens ? maxTokens : settingMaxTokens)
           : settingMaxTokens;
 
-      final result = await _engine!.generate(
+      final result = loadedModelRuntime.value == 'npu_llm'
+          ? await Get.find<NpuLlmService>().generateStream(
+              prompt: prompt,
+              systemPrompt: systemPrompt ?? AppConstants.systemPrompt,
+              conversationHistory: conversationHistory,
+              seqLen: contextTokensTotal.value > 0
+                  ? contextTokensTotal.value
+                  : 512,
+              temperature: temperature,
+              onToken: (rawToken) {
+                if (!isCurrent()) return;
+                firstVisibleTokenAt ??= DateTime.now();
+                tokenCount.value++;
+                streamingText.value += rawToken;
+                final npuTps = Get.find<NpuLlmService>().tokensPerSecond.value;
+                if (npuTps > 0) {
+                  tokensPerSecond.value = npuTps;
+                }
+                onToken?.call(rawToken);
+              },
+            )
+          : await _engine!.generate(
         prompt: prompt,
         conversationHistory: conversationHistory,
         systemPrompt: systemPrompt ?? AppConstants.systemPrompt,
@@ -369,7 +482,19 @@ class InferenceService extends GetxService {
       flushTokenBuffer();
       final finalText = stopSequenceHit ? stopFilter.text : result;
 
+      if (loadedModelRuntime.value == 'npu_llm' &&
+          Get.isRegistered<NpuLlmService>()) {
+        final npuTps = Get.find<NpuLlmService>().tokensPerSecond.value;
+        if (npuTps > 0) {
+          tokensPerSecond.value = npuTps;
+        }
+      }
+
       await refreshContextInfo();
+      if (loadedModelRuntime.value == 'llama' &&
+          !finalText.startsWith('ERROR:')) {
+        await _hive.setSetting(AppConstants.keyGgufGpuPending, false);
+      }
       if (isCurrent()) {
         isGenerating.value = false;
         generationSource.value = '';
@@ -412,6 +537,10 @@ class InferenceService extends GetxService {
     tokenCount.value = 0;
     generationSource.value = '';
     streamingText.value = '';
+    if (loadedModelRuntime.value == 'npu_llm' &&
+        Get.isRegistered<NpuLlmService>()) {
+      unawaited(Get.find<NpuLlmService>().stopStream().catchError((_) {}));
+    }
     final engine = _engine;
     if (engine != null) {
       unawaited(engine.stop().timeout(const Duration(seconds: 1)).catchError(
@@ -423,6 +552,11 @@ class InferenceService extends GetxService {
   /// Reset the native conversation context. Call this whenever the user
   /// switches to a different chat session so old context doesn't leak.
   Future<void> resetConversation() async {
+    if (loadedModelRuntime.value == 'npu_llm' &&
+        Get.isRegistered<NpuLlmService>()) {
+      await Get.find<NpuLlmService>().reset();
+      return;
+    }
     final engine = _engine;
     if (engine != null) {
       await engine.resetConversation();
@@ -430,6 +564,9 @@ class InferenceService extends GetxService {
   }
 
   Future<void> refreshContextInfo() async {
+    if (loadedModelRuntime.value == 'npu_llm') {
+      return;
+    }
     if (!supportsLocalInference || _engine == null || !isModelLoaded.value) {
       return;
     }
@@ -471,11 +608,12 @@ class InferenceService extends GetxService {
     required bool tryLiteRtGpu,
     required bool enableLiteRtVision,
     bool allowGgufGpu = false,
+    bool qnnActive = false,
     String? mmprojPath,
   }) async {
-    // Auto fast: if a LiteRT GPU load fails, retry this load on the CPU.
-    // Nothing is remembered — the next load tries the GPU again.
-    final fallbackToCpu = tryLiteRtGpu && liteRtPerformanceMode == 'auto_fast';
+    // Auto fast: if a LiteRT or GGUF Vulkan load fails, retry this load on CPU.
+    final fallbackToCpu =
+        (tryLiteRtGpu || allowGgufGpu) && liteRtPerformanceMode == 'auto_fast';
     Future<platform.LoadResult> loadOnCpu() {
       modelLoadProgress.value = 0.0;
       return _engine!.loadModel(
@@ -488,6 +626,9 @@ class InferenceService extends GetxService {
         forceLiteRtCpu: true,
         clearLiteRtCache: true,
         enableLiteRtVision: enableLiteRtVision,
+        allowGgufGpu: false,
+        qnnActive: qnnActive,
+        mmprojPath: mmprojPath,
         onProgress: (p) => modelLoadProgress.value = _normalizeProgress(p),
       );
     }
@@ -504,6 +645,7 @@ class InferenceService extends GetxService {
         clearLiteRtCache: clearLiteRtCache,
         enableLiteRtVision: enableLiteRtVision,
         allowGgufGpu: allowGgufGpu,
+        qnnActive: qnnActive,
         mmprojPath: mmprojPath,
         onProgress: (p) => modelLoadProgress.value = _normalizeProgress(p),
       );
@@ -543,7 +685,13 @@ class InferenceService extends GetxService {
 
   String _runtimeFor(String modelPath, String? modelRuntime) {
     final runtime = modelRuntime?.toLowerCase();
-    if (runtime == 'litert' || runtime == 'llama') return runtime!;
-    return modelPath.toLowerCase().endsWith('.litertlm') ? 'litert' : 'llama';
+    if (runtime == 'litert' ||
+        runtime == 'llama' ||
+        runtime == 'npu_llm') {
+      return runtime!;
+    }
+    final lower = modelPath.toLowerCase();
+    if (lower.endsWith('.pte')) return 'npu_llm';
+    return lower.endsWith('.litertlm') ? 'litert' : 'llama';
   }
 }

@@ -10,11 +10,12 @@ import '../models/ai_model.dart';
 import '../services/download_service.dart';
 import '../services/inference_service.dart';
 import '../services/local_image_service.dart';
+import '../services/npu_llm_service.dart';
 
 const _tabular = [FontFeature.tabularFigures()];
 
 String _prettyModel(String name) => name.replaceAll(
-    RegExp(r'\.(gguf|litertlm|task|bin)$', caseSensitive: false), '');
+    RegExp(r'\.(gguf|litertlm|pte|task|bin)$', caseSensitive: false), '');
 
 /// Input decoration for fields inside sheets. In dark mode the sheet itself
 /// is the default field colour, so use a translucent fill that stays visible.
@@ -121,7 +122,8 @@ class ModelView extends GetView<ModelController> {
       ('image', 'Image'),
       ('uncensored', 'Uncensored'),
       ('vision', 'Vision'),
-      if (ModelController.supportsAppleNpu) ('npu', 'Apple NPU'),
+      if (ModelController.supportsNpuTab)
+        ('npu', ModelController.supportsAppleNpu ? 'Apple NPU' : 'Snapdragon NPU'),
     ];
     return Obx(() {
       final selected = controller.localFilter.value.isEmpty
@@ -162,6 +164,28 @@ class ModelView extends GetView<ModelController> {
             onTap: () {
               Navigator.pop(ctx);
               _importFromFolder(context);
+            },
+          ),
+        if (ModelController.supportsAndroidNpu)
+          AppRow(
+            icon: Icons.memory_rounded,
+            title: 'Load ExecuTorch NPU Folder',
+            subtitle: 'Register a folder with .pte + tokenizer.json',
+            chevron: true,
+            onTap: () {
+              Navigator.pop(ctx);
+              controller.pickNpuBundleFolder();
+            },
+          ),
+        if (ModelController.supportsAndroidNpu)
+          AppRow(
+            icon: Icons.bolt_rounded,
+            title: 'Load ExecuTorch .pte File',
+            subtitle: 'Select an exported QNN .pte model file',
+            chevron: true,
+            onTap: () {
+              Navigator.pop(ctx);
+              controller.pickNpuPteFile();
             },
           ),
       ]),
@@ -1667,7 +1691,7 @@ class ModelView extends GetView<ModelController> {
                           ]),
                           const SizedBox(height: 3),
                           Row(children: [
-                            Flexible(
+                            Expanded(
                               child: Text.rich(
                                 TextSpan(children: [
                                   if (recommended && !isActive)
@@ -1758,16 +1782,24 @@ class ModelView extends GetView<ModelController> {
 
   /// Browse: the catalogue for the selected type, recommended pick first.
   List<Widget> _buildBrowse(BuildContext context) {
+    final selected = controller.localFilter.value.isEmpty
+        ? controller.defaultLocalFilter
+        : controller.localFilter.value;
+    final showNpuTools = selected == 'npu' && ModelController.supportsAndroidNpu;
     final models = controller.filteredDisplayedModels;
     if (models.isEmpty) {
       return [
-        const EmptyState(
-            icon: Icons.search_off_rounded,
-            title: 'No models here yet',
-            message: 'Try another type.'),
+        if (showNpuTools) _buildSnapdragonNpuControls(context),
+        EmptyState(
+            icon: showNpuTools ? Icons.memory_rounded : Icons.search_off_rounded,
+            title: showNpuTools ? 'No NPU bundles loaded' : 'No models here yet',
+            message: showNpuTools
+                ? 'Pick an ExecuTorch QNN .pte bundle folder or download a K9FxNa bundle from Hugging Face.'
+                : 'Try another type.'),
       ];
     }
     return [
+      if (showNpuTools) _buildSnapdragonNpuControls(context),
       SectionHeader('All ${models.length}',
           padding: const EdgeInsets.fromLTRB(4, 20, 0, 8),
           trailing: _sortAction()),
@@ -1775,6 +1807,231 @@ class ModelView extends GetView<ModelController> {
         for (final m in models) _buildModelCard(context, m),
       ]),
     ];
+  }
+
+  Widget _buildSnapdragonNpuControls(BuildContext context) {
+    final t = AppTokens.of(context);
+    final npuLlm =
+        Get.isRegistered<NpuLlmService>() ? Get.find<NpuLlmService>() : null;
+    Widget buildBody() {
+      final soc = npuLlm?.detectedSoc.value ?? '';
+      final arch = npuLlm?.detectedArch.value ?? 73;
+      final vtcm = npuLlm?.maxVtcmMb.value ?? 4;
+      final chipBanner = soc.isNotEmpty
+          ? '$soc · Hexagon V$arch · $vtcm MB VTCM'
+          : 'Hexagon V$arch · $vtcm MB VTCM';
+      final is4MbDevice = vtcm <= 4;
+      return Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.memory_rounded, size: 18, color: t.accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Hexagon NPU · ExecuTorch QNN (.pte)',
+                      style: t.bodyStrong.copyWith(fontSize: 14),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  AppTag(chipBanner, color: is4MbDevice ? t.orange : t.accent),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                is4MbDevice
+                    ? 'Standard .gguf models are recommended for LLM chat on ${soc.isNotEmpty ? soc : "SM8635"} until a 4 MB VTCM .pte bundle is available (SM8550 .pte bundles require 8 MB VTCM).'
+                    : 'Runs K9FxNa / ExecuTorch QNN .pte bundles via qnn_llama_runner in Download/PrivateLM/npu_llm.',
+                style: t.caption,
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  PillButton(
+                    label: 'Load .pte Bundle Folder',
+                    icon: Icons.folder_open_rounded,
+                    primary: !is4MbDevice,
+                    onPressed: () => controller.pickNpuBundleFolder(),
+                  ),
+                  PillButton(
+                    label: 'Pick .pte File',
+                    icon: Icons.bolt_rounded,
+                    onPressed: () => controller.pickNpuPteFile(),
+                  ),
+                  PillButton(
+                    label: 'Download Presets / HF',
+                    icon: Icons.cloud_download_outlined,
+                    primary: is4MbDevice,
+                    onPressed: () => _showHfQnnRepoSheet(context),
+                  ),
+                ],
+              ),
+              if (npuLlm != null && npuLlm.isDownloadingRepo.value) ...[
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${npuLlm.repoDownloadStatus.value} (${(npuLlm.repoDownloadProgress.value * 100).clamp(0.0, 100.0).toStringAsFixed(0)}%)',
+                        style: t.small,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: npuLlm.cancelRepoDownload,
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: Text('Cancel',
+                            style: t.small.copyWith(color: t.red)),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                AppProgressBar(
+                  value: npuLlm.repoDownloadProgress.value > 0
+                      ? npuLlm.repoDownloadProgress.value
+                      : null,
+                  height: 3,
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (npuLlm == null) return buildBody();
+    return Obx(buildBody);
+  }
+
+  void _showHfQnnRepoSheet(BuildContext context) {
+    final repoController = TextEditingController();
+    final npuLlm =
+        Get.isRegistered<NpuLlmService>() ? Get.find<NpuLlmService>() : null;
+    final soc = npuLlm?.detectedSoc.value ?? '';
+    final vtcm = npuLlm?.maxVtcmMb.value ?? 4;
+    showAppSheet<void>(
+      context,
+      title: 'Download ExecuTorch / NPU Presets',
+      subtitle:
+          'Downloads QNN .pte bundles into Download/PrivateLM/npu_llm/<repo> or GGUF models into Download/PrivateLM/llm.',
+      builder: (ctx) {
+        final t = AppTokens.of(ctx);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (vtcm <= 4) ...[
+              AppNotice(
+                '${soc.isNotEmpty ? soc : "SM8635"} has $vtcm MB VTCM. Standard .gguf models are recommended for LLM chat until a 4 MB VTCM .pte is available.',
+                icon: Icons.info_outline_rounded,
+                color: t.orange,
+              ),
+              const SizedBox(height: 12),
+            ],
+            AppField(
+              label: 'Hugging Face Repo ID',
+              child: TextField(
+                controller: repoController,
+                autofocus: false,
+                autocorrect: false,
+                style: t.mono.copyWith(fontSize: 14),
+                decoration: _sheetInput(ctx,
+                    hint: 'owner/repo (requires 4 MB VTCM .pte for SM8635)'),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text('Available Presets', style: t.label),
+            const SizedBox(height: 8),
+            AppGroup(
+              children: [
+                for (final p in NpuLlmService.presets)
+                  Builder(builder: (_) {
+                    final badge = npuLlm?.presetIncompatibilityBadge(p) ?? '';
+                    final compatible = badge.isEmpty;
+                    return Opacity(
+                      opacity: compatible ? 1.0 : 0.55,
+                      child: AppRow(
+                        icon: p.isDirectGguf
+                            ? Icons.bolt_rounded
+                            : Icons.memory_rounded,
+                        title: p.name,
+                        subtitle: compatible ? p.subtitle : badge,
+                        chevron: compatible,
+                        trailing: compatible
+                            ? null
+                            : AppTag(
+                                p.requiredVtcmMb > vtcm
+                                    ? '${p.requiredVtcmMb} MB VTCM'
+                                    : 'Hexagon V${p.targetArch ?? 69}',
+                                color: t.red),
+                        onTap: !compatible
+                            ? null
+                            : () {
+                                if (p.isDirectGguf) {
+                                  Navigator.pop(ctx);
+                                  final fname =
+                                      Uri.parse(p.repoOrUrl).pathSegments.last;
+                                  unawaited(controller.downloadModel(AiModel(
+                                    name: p.name,
+                                    filename: fname,
+                                    url: p.repoOrUrl,
+                                    size: '',
+                                    description: p.subtitle,
+                                    template: 'chatml',
+                                    runtime: AiModel.runtimeLlama,
+                                  )));
+                                } else {
+                                  repoController.text = p.repoOrUrl;
+                                }
+                              },
+                      ),
+                    );
+                  }),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: TonalButton.neutral(ctx,
+                      label: 'Cancel', onTap: () => Navigator.pop(ctx)),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: PrimaryButton(
+                    label: 'Download Repo',
+                    onPressed: () {
+                      final repo = repoController.text.trim();
+                      if (repo.isEmpty) return;
+                      Navigator.pop(ctx);
+                      controller.downloadHfNpuRepo(repo);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
   }
 
   // ── Featured picks ────────────────────────────────────────────────────
@@ -1863,11 +2120,16 @@ class ModelView extends GetView<ModelController> {
                       overflow: TextOverflow.ellipsis,
                       style: t.bodyStrong.copyWith(height: 1.25)),
                   const SizedBox(height: 2),
-                  Text(_pitch[type]!, style: t.small),
+                  Text(_pitch[type]!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: t.small),
                   const SizedBox(height: 10),
                   Row(children: [
                     Expanded(
                       child: Text(controller.modelSizeLabel(model),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: t.small.copyWith(fontFeatures: _tabular)),
                     ),
                     action,

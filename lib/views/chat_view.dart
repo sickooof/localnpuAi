@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:get/get.dart';
 import 'package:image_picker/image_picker.dart';
@@ -13,6 +14,7 @@ import '../controllers/home_controller.dart';
 import '../services/cluster_service.dart';
 import '../services/inference_service.dart';
 import '../services/local_image_service.dart';
+import '../services/nightmare_sd_service.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import '../utils/thought_parser.dart';
 import '../widgets/attachment_preview.dart';
@@ -254,11 +256,17 @@ class ChatView extends GetView<ChatController> {
         name: pretty(inf.loadedModelName.value),
         meta: [
           'Ready',
-          Get.isRegistered<ClusterService>()
-              ? Get.find<ClusterService>().splitSummary ??
-                  (inf.isGpuAccelerated.value ? 'GPU' : 'CPU')
-              : (inf.isGpuAccelerated.value ? 'GPU' : 'CPU'),
-          inf.loadedModelRuntime.value == 'litert' ? 'LiteRT' : 'GGUF',
+          inf.loadedModelRuntime.value == 'npu_llm'
+              ? 'NPU'
+              : Get.isRegistered<ClusterService>()
+                  ? Get.find<ClusterService>().splitSummary ??
+                      (inf.isGpuAccelerated.value ? 'GPU' : 'CPU')
+                  : (inf.isGpuAccelerated.value ? 'GPU' : 'CPU'),
+          switch (inf.loadedModelRuntime.value) {
+            'npu_llm' => 'PTE',
+            'litert' => 'LiteRT',
+            _ => 'GGUF',
+          },
         ].join(' · '),
         dot: green,
         canUnload: true,
@@ -858,6 +866,25 @@ class ChatView extends GetView<ChatController> {
                       context: context,
                     );
                   }),
+                  if (Get.isRegistered<NightmareSdService>() &&
+                      Get.find<NightmareSdService>().isSupported)
+                    GestureDetector(
+                      onTap: () => _showNpuImageDrawer(context),
+                      child: Container(
+                        margin: const EdgeInsets.fromLTRB(4, 3, 0, 3),
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: _appleBlue(context).withValues(alpha: 0.10),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.auto_awesome_outlined,
+                          size: 18,
+                          color: _appleBlue(context),
+                        ),
+                      ),
+                    ),
                   // Text field
                   // Same 40px base height as the buttons so a single line sits
                   // centred; taller multi-line input keeps buttons at the bottom.
@@ -1060,6 +1087,397 @@ class ChatView extends GetView<ChatController> {
                   }),
                 ])),
           ])),
+    );
+  }
+
+  void _showNpuImageDrawer(BuildContext context) {
+    final nightmare = Get.find<NightmareSdService>();
+    final rawText = controller.textController.text.trim();
+    final initialPrompt = rawText.toLowerCase().startsWith('/imagine ')
+        ? rawText.substring(9).trim()
+        : (rawText.toLowerCase().startsWith('/img ')
+            ? rawText.substring(5).trim()
+            : rawText);
+    final promptController = TextEditingController(text: initialPrompt);
+    final seedController = TextEditingController(
+      text: nightmare.selectedSeed.value?.toString() ?? '',
+    );
+
+    unawaited(nightmare.refreshStatus());
+
+    const resOptions = [
+      (512, 512, '512×512'),
+      (768, 768, '768×768'),
+      (1024, 1024, '1024×1024'),
+      (768, 1024, '768×1024'),
+      (1024, 768, '1024×768'),
+    ];
+
+    showAppSheet<void>(
+      context,
+      title: 'Imagine · Hexagon NPU',
+      subtitle: 'Local-Dream NPU generator (also runs via /imagine <prompt>).',
+      builder: (ctx) {
+        final t = AppTokens.of(ctx);
+        return Obx(() {
+          final models = nightmare.installedModels;
+          final selectedId = nightmare.selectedModelId.value;
+          final curW = nightmare.selectedWidth.value;
+          final curH = nightmare.selectedHeight.value;
+          final curSteps = nightmare.selectedSteps.value;
+          final ready = nightmare.qnnRuntimeReady.value;
+          final preparing = nightmare.isPreparingRuntime.value;
+          final importing = nightmare.isImportingModel.value;
+
+          return SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // One-tap V73 NPU Runtime status indicator
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: preparing ? null : () => nightmare.prepareQnnRuntime(),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color:
+                          (ready ? t.green : t.orange).withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        if (preparing)
+                          SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              color: t.orange,
+                            ),
+                          )
+                        else
+                          StatusDot(ready ? t.green : t.orange),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            nightmare.runtimeStatusText.value,
+                            style: t.caption.copyWith(
+                              color: ready ? t.green : t.orange,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (!ready && !preparing)
+                          Text('Prepare',
+                              style: t.small.copyWith(
+                                  color: t.accent,
+                                  fontWeight: FontWeight.w600)),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // Prompt box
+                AppField(
+                  label: 'Prompt',
+                  child: TextField(
+                    controller: promptController,
+                    maxLines: 2,
+                    minLines: 1,
+                    style: t.body.copyWith(fontSize: 14),
+                    decoration:
+                        appInputDecoration(ctx, hint: 'Describe the image…'),
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // NPU Model picker + Load Folder / .zip / V73 Presets
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'NPU SD / DiT Model',
+                        style: t.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      flex: 0,
+                      child: PillButton(
+                        label: 'Load Folder / .zip',
+                        icon: Icons.folder_open_rounded,
+                        onPressed: importing
+                            ? null
+                            : () => _showSdModelImportSheet(ctx, nightmare),
+                      ),
+                    ),
+                  ],
+                ),
+                if (importing) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          nightmare.importStatus.value,
+                          style: t.small,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: nightmare.cancelPresetDownload,
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: Text('Cancel',
+                              style: t.small.copyWith(color: t.red)),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  AppProgressBar(
+                    value: nightmare.importProgress.value > 0
+                        ? nightmare.importProgress.value
+                        : null,
+                    height: 3,
+                  ),
+                ],
+                const SizedBox(height: 8),
+                if (models.isEmpty)
+                  Text(
+                    'No SD/DiT NPU folders found yet. Tap "Load SD / DiT Model Folder or .zip" above or place models in /storage/emulated/0/Download/PrivateLM/sd_models/.',
+                    style: t.small,
+                  )
+                else
+                  AppChips<String>(
+                    items: [
+                      for (final m in models)
+                        (m.id, '${m.label} (${m.backendType})')
+                    ],
+                    selected:
+                        selectedId.isNotEmpty ? selectedId : models.first.id,
+                    onSelected: (id) {
+                      final m = models.firstWhereOrNull((x) => x.id == id);
+                      if (m != null) nightmare.selectModel(m);
+                    },
+                  ),
+                const SizedBox(height: 14),
+
+                // Resolution chips
+                Text('Resolution', style: t.label),
+                const SizedBox(height: 8),
+                AppChips<String>(
+                  items: [
+                    for (final r in resOptions) ('${r.$1}x${r.$2}', r.$3)
+                  ],
+                  selected: '${curW}x$curH',
+                  onSelected: (val) {
+                    final parts = val.split('x');
+                    if (parts.length == 2) {
+                      nightmare.selectedWidth.value = int.parse(parts[0]);
+                      nightmare.selectedHeight.value = int.parse(parts[1]);
+                    }
+                  },
+                ),
+                const SizedBox(height: 14),
+
+                // Steps slider + Seed input row
+                Row(
+                  children: [
+                    Text('Steps', style: t.label),
+                    const Spacer(),
+                    Text('$curSteps',
+                        style: t.bodyStrong.copyWith(fontSize: 13.5)),
+                  ],
+                ),
+                Slider(
+                  value: curSteps.clamp(1, 40).toDouble(),
+                  min: 1,
+                  max: 40,
+                  divisions: 39,
+                  activeColor: t.accent,
+                  onChanged: (v) => nightmare.selectedSteps.value = v.round(),
+                ),
+                const SizedBox(height: 6),
+                AppField(
+                  label: 'Seed (optional)',
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: seedController,
+                          keyboardType: TextInputType.number,
+                          style: t.mono.copyWith(fontSize: 13.5),
+                          decoration:
+                              appInputDecoration(ctx, hint: 'Random seed'),
+                          onChanged: (v) => nightmare.selectedSeed.value =
+                              int.tryParse(v.trim()),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        tooltip: 'Use random seed',
+                        onPressed: () {
+                          seedController.clear();
+                          nightmare.selectedSeed.value = null;
+                        },
+                        icon: Icon(Icons.casino_outlined, color: t.muted),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Actions
+                Row(
+                  children: [
+                    Expanded(
+                      child: TonalButton.neutral(
+                        ctx,
+                        label: 'Save settings',
+                        onTap: () => Navigator.pop(ctx),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: PrimaryButton(
+                        label: 'Generate',
+                        onPressed: controller.isLoading.value
+                            ? null
+                            : () {
+                                final p = promptController.text.trim();
+                                if (p.isEmpty) {
+                                  showToast('Prompt needed',
+                                      'Enter a prompt or type /imagine <prompt>.',
+                                      tone: ToastTone.warning);
+                                  return;
+                                }
+                                nightmare.selectedSeed.value =
+                                    int.tryParse(seedController.text.trim());
+                                Navigator.pop(ctx);
+                                unawaited(controller.triggerImagine(p));
+                              },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        });
+      },
+    );
+  }
+
+  void _showSdModelImportSheet(
+      BuildContext context, NightmareSdService nightmare) {
+    showAppSheet<void>(
+      context,
+      title: 'Load SD / DiT NPU Model',
+      subtitle:
+          'Pick an extracted diffusion folder, import a .zip into /storage/emulated/0/Download/PrivateLM/sd_models/, or install a Hexagon V73 (SM8635) preset.',
+      builder: (ctx) => SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AppGroup(
+              dividerIndent: 56,
+              children: [
+                AppRow(
+                  icon: Icons.folder_open_rounded,
+                  title: 'Pick Extracted Folder',
+                  subtitle: 'Select folder with unet.bin, *.mnn, or DiT .gguf',
+                  chevron: true,
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final dir = await FilePicker.getDirectoryPath(
+                      dialogTitle: 'Select SD / DiT Model Folder',
+                    );
+                    if (dir == null || dir.trim().isEmpty) return;
+                    try {
+                      final info = await nightmare.registerSdFolder(dir);
+                      showToast('Model Registered',
+                          '${info.label} (${info.backendType}) ready for /imagine.',
+                          tone: ToastTone.success);
+                    } catch (e) {
+                      showToast('Invalid Model Folder', '$e',
+                          tone: ToastTone.error);
+                    }
+                  },
+                ),
+                AppRow(
+                  icon: Icons.archive_outlined,
+                  title: 'Import .zip Archive',
+                  subtitle:
+                      'Auto-extracts into Download/PrivateLM/sd_models/',
+                  chevron: true,
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final picked = await FilePicker.pickFiles(
+                      type: FileType.custom,
+                      allowedExtensions: const ['zip'],
+                    );
+                    final pickedFile = picked?.files.single;
+                    final path = pickedFile?.path;
+                    if (path == null || path.isEmpty) return;
+                    try {
+                      final info = await nightmare.importSdZip(
+                        path,
+                        modelName: pickedFile?.name,
+                      );
+                      showToast('Model Extracted',
+                          '${info.label} installed into Download/PrivateLM/sd_models/.',
+                          tone: ToastTone.success);
+                    } catch (e) {
+                      showToast('Zip Import Failed', '$e',
+                          tone: ToastTone.error);
+                    }
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            const SectionHeader('Hexagon V73 (SM8635) Compatible Presets',
+                padding: EdgeInsets.only(left: 4, bottom: 8)),
+            AppGroup(
+              dividerIndent: 56,
+              children: [
+                for (final preset in NightmareSdService.v73ImagePresets)
+                  AppRow(
+                    icon: Icons.cloud_download_outlined,
+                    title: preset.name,
+                    subtitle: '${preset.sizeLabel} · ${preset.subtitle}',
+                    chevron: true,
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      unawaited(nightmare
+                          .downloadAndInstallPreset(preset)
+                          .then((info) {
+                        showToast(
+                          'Preset Installed',
+                          '${info.label} ready on Hexagon V73.',
+                          tone: ToastTone.success,
+                        );
+                      }).catchError((Object e) {
+                        showToast('Preset Download Failed', '$e',
+                            tone: ToastTone.error);
+                      }));
+                    },
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 

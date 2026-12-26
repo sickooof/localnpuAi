@@ -1,7 +1,19 @@
 /// Web stub — model downloads are not supported on web.
 library;
 
-Future<String> getModelsDir() async => '/web/models';
+Future<bool> ensureAllFilesAccess({bool promptIfMissing = true}) async => false;
+
+Future<String> getModelsDir({bool requestPermission = false}) async =>
+    '/web/models';
+
+Future<String> getNpuLlmModelsDir({bool requestPermission = false}) async =>
+    '/web/npu_llm';
+
+Future<String> getSdModelsDir({bool requestPermission = false}) async =>
+    '/web/sd_models';
+
+Future<String> resolveExistingModelPath(String filename) async =>
+    '/web/models/$filename';
 
 Future<bool> isModelDownloaded(String path) async => false;
 

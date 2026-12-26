@@ -4,6 +4,7 @@ import 'dart:io' show Platform, Directory, File;
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter_litert_lm/flutter_litert_lm.dart';
 import 'package:llama_flutter_android/llama_flutter_android.dart';
+import 'gguf_metadata.dart';
 
 /// Whether the current platform supports local inference.
 bool get supportsLocalInference => Platform.isAndroid || Platform.isIOS;
@@ -67,6 +68,7 @@ class InferenceEngine {
     bool clearLiteRtCache = false,
     bool enableLiteRtVision = false,
     bool allowGgufGpu = true,
+    bool qnnActive = false,
     String? mmprojPath,
     void Function(double)? onProgress,
   }) async {
@@ -117,22 +119,49 @@ class InferenceEngine {
 
       // The plugin decides eligibility (SoC/driver blocklist, free RAM).
       if (gpu.vulkanSupported && gpu.recommendedGpuLayers > 0) {
-        // On phones the GPU shares system RAM, and offloading copies the
-        // weights into GPU buffers (CPU mode maps the file instead). If the
-        // model + vision file won't fit in free RAM with that copy, Android's
-        // low-memory killer closes the app — so stay on the CPU.
-        final modelBytes = await _fileLength(modelPath);
-        final visionBytes =
-            mmprojPath == null ? 0 : await _fileLength(mmprojPath);
-        final needed = ((modelBytes + visionBytes) * 1.25).round();
-        final free = gpu.freeRamBytes;
-        if (free > 0 && needed > free) {
-          print('[Inference] Model needs ~${needed ~/ (1024 * 1024)}MB for GPU '
-              'offload but only ${free ~/ (1024 * 1024)}MB is free — using CPU');
+        final gpuLower = gpu.gpuName.toLowerCase();
+        final isAdreno735 =
+            gpuLower.contains('adreno') && gpuLower.contains('735');
+        final lowerModel = modelPath.toLowerCase();
+        final ggufInfo = await readGgufInfo(modelPath);
+        final arch = (ggufInfo?.architecture ?? '').toLowerCase();
+        final isVolatileVulkanArch = arch.startsWith('qwen3') ||
+            arch.contains('gemma3') ||
+            arch.contains('lfm2') ||
+            lowerModel.contains('qwen3') ||
+            lowerModel.contains('qwen3.5') ||
+            lowerModel.contains('qwen35');
+
+        // On SM8635 (Adreno 735) in Auto fast mode:
+        // - Qwen3 / Qwen3.5 / hybrid architectures and active QNN DSP FastRPC
+        //   sessions can crash Adreno's Vulkan driver during first prefill.
+        //   Fall back cleanly to CPU in those cases.
+        // - Other models stay capped conservatively instead of full offload.
+        if (isAdreno735 &&
+            liteRtPerformanceMode == 'auto_fast' &&
+            (isVolatileVulkanArch || qnnActive)) {
+          print('[Inference] SM8635 Adreno 735 Auto fast safety: using CPU '
+              '(arch=${arch.isEmpty ? "unknown" : arch}, qnnActive=$qnnActive)');
         } else {
-          gpuLayers = gpu.recommendedGpuLayers;
-          print(
-              '[Inference] ✓ GPU offload: $gpuLayers layers on ${gpu.gpuName}');
+          // On phones the GPU shares system RAM, and offloading copies the
+          // weights into GPU buffers (CPU mode maps the file instead). If the
+          // model + vision file won't fit in free RAM with that copy, Android's
+          // low-memory killer closes the app — so stay on the CPU.
+          final modelBytes = await _fileLength(modelPath);
+          final visionBytes =
+              mmprojPath == null ? 0 : await _fileLength(mmprojPath);
+          final needed = ((modelBytes + visionBytes) * 1.25).round();
+          final free = gpu.freeRamBytes;
+          if (free > 0 && needed > free) {
+            print('[Inference] Model needs ~${needed ~/ (1024 * 1024)}MB for GPU '
+                'offload but only ${free ~/ (1024 * 1024)}MB is free — using CPU');
+          } else {
+            gpuLayers = isAdreno735 && liteRtPerformanceMode == 'auto_fast'
+                ? gpu.recommendedGpuLayers.clamp(0, 12)
+                : gpu.recommendedGpuLayers;
+            print(
+                '[Inference] ✓ GPU offload: $gpuLayers layers on ${gpu.gpuName}');
+          }
         }
       }
     } catch (e) {
@@ -176,14 +205,39 @@ class InferenceEngine {
       });
     } catch (_) {}
 
-    // ── Load ──
-    final visionError = await _controller!.loadModel(
-      modelPath: modelPath,
-      threads: threads,
-      contextSize: contextSize,
-      gpuLayers: gpuLayers,
-      mmprojPath: mmprojPath,
-    );
+    // ── Load (with Auto fast CPU fallback on GPU load error) ──
+    String? visionError;
+    try {
+      visionError = await _controller!.loadModel(
+        modelPath: modelPath,
+        threads: threads,
+        contextSize: contextSize,
+        gpuLayers: gpuLayers,
+        mmprojPath: mmprojPath,
+      );
+    } catch (gpuLoadError) {
+      if (gpuLayers > 0 && liteRtPerformanceMode == 'auto_fast') {
+        print('[Inference] Vulkan load failed ($gpuLoadError) — retrying on CPU');
+        gpuLayers = 0;
+        gpuNameStr = '';
+        threads = deviceTier == 'ultra'
+            ? 6
+            : deviceTier == 'high'
+                ? 5
+                : deviceTier == 'mid'
+                    ? 4
+                    : 3;
+        visionError = await _controller!.loadModel(
+          modelPath: modelPath,
+          threads: threads,
+          contextSize: contextSize,
+          gpuLayers: 0,
+          mmprojPath: mmprojPath,
+        );
+      } else {
+        rethrow;
+      }
+    }
     _hasLoadedModel = true;
     _ggufVisionLoaded = mmprojPath != null && visionError == null;
     if (visionError != null) {
@@ -896,7 +950,8 @@ class InferenceEngine {
         recent = recent.sublist(0, recent.length - 1);
       }
       for (final msg in recent) {
-        final content = msg['content'] ?? '';
+        final content = (msg['content'] ?? '').trim();
+        if (content.isEmpty) continue;
         messages
             .add(ChatMessage(role: msg['role'] ?? 'user', content: content));
       }

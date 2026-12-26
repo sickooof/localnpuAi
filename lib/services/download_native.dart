@@ -7,12 +7,92 @@ import 'package:archive/archive_io.dart';
 final Dio _dio = Dio();
 final Map<String, CancelToken> _cancelTokens = {};
 const _channel = MethodChannel('com.aichat.ai_chat/model_import');
+const _publicRootPath = '/storage/emulated/0/Download/PrivateLM';
+bool _allFilesPromptedThisSession = false;
 
-Future<String> getModelsDir() async {
+bool _isModelFilename(String path) =>
+    path.endsWith('.gguf') ||
+    path.endsWith('.litertlm') ||
+    path.endsWith('.pte') ||
+    path.endsWith('.safetensors') ||
+    path.endsWith('.coreml') ||
+    path.endsWith('.mlpackage') ||
+    path.endsWith('.mlmodelc');
+
+Future<bool> ensureAllFilesAccess({bool promptIfMissing = true}) async {
+  if (!Platform.isAndroid) return true;
+  try {
+    final granted = await _channel.invokeMethod<bool>('hasAllFilesAccess') ?? false;
+    if (granted) return true;
+    if (!promptIfMissing || _allFilesPromptedThisSession) return false;
+    _allFilesPromptedThisSession = true;
+    return await _channel.invokeMethod<bool>('requestAllFilesAccess') ?? false;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<String> _ensurePublicOrFallback(
+  String subFolder,
+  Future<String> Function() fallbackBuilder, {
+  bool requestPermission = false,
+}) async {
+  if (!Platform.isAndroid) {
+    return fallbackBuilder();
+  }
+  if (requestPermission) {
+    await ensureAllFilesAccess(promptIfMissing: true);
+  }
+  final primary = Directory('$_publicRootPath/$subFolder');
+  try {
+    if (!await primary.exists()) await primary.create(recursive: true);
+    final probe = File('${primary.path}/.privatelm_write_test');
+    await probe.writeAsString('ok');
+    await probe.delete();
+    return primary.path;
+  } catch (_) {
+    final fallbackPath = await fallbackBuilder();
+    await Directory(fallbackPath).create(recursive: true);
+    return fallbackPath;
+  }
+}
+
+Future<String> _fallbackLlmDir() async {
   final dir = await getApplicationDocumentsDirectory();
-  final modelsPath = '${dir.path}/models';
-  await Directory(modelsPath).create(recursive: true);
-  return modelsPath;
+  return '${dir.path}/models';
+}
+
+Future<String> getModelsDir({bool requestPermission = false}) async {
+  return _ensurePublicOrFallback(
+    'llm',
+    _fallbackLlmDir,
+    requestPermission: requestPermission,
+  );
+}
+
+Future<String> getNpuLlmModelsDir({bool requestPermission = false}) async {
+  return _ensurePublicOrFallback('npu_llm', () async {
+    final dir = await getApplicationDocumentsDirectory();
+    return '${dir.path}/npu_llm';
+  }, requestPermission: requestPermission);
+}
+
+Future<String> getSdModelsDir({bool requestPermission = false}) async {
+  return _ensurePublicOrFallback('sd_models', () async {
+    final dir = await getApplicationSupportDirectory();
+    return '${dir.path}/sd_models';
+  }, requestPermission: requestPermission);
+}
+
+Future<String> resolveExistingModelPath(String filename) async {
+  final primaryDir = await getModelsDir();
+  final primaryFile = File('$primaryDir/$filename');
+  if (await primaryFile.exists()) return primaryFile.path;
+  if (Platform.isAndroid) {
+    final fallbackFile = File('${await _fallbackLlmDir()}/$filename');
+    if (await fallbackFile.exists()) return fallbackFile.path;
+  }
+  return primaryFile.path;
 }
 
 Future<bool> isModelDownloaded(String path) async {
@@ -20,19 +100,23 @@ Future<bool> isModelDownloaded(String path) async {
 }
 
 Future<List<String>> getDownloadedModels(String modelsDir) async {
-  final dir = Directory(modelsDir);
-  if (!await dir.exists()) return [];
-  return dir
-      .listSync()
-      .where((f) =>
-          f.path.endsWith('.gguf') ||
-          f.path.endsWith('.litertlm') ||
-          f.path.endsWith('.safetensors') ||
-          f.path.endsWith('.coreml') ||
-          f.path.endsWith('.mlpackage') ||
-          f.path.endsWith('.mlmodelc'))
-      .map((f) => f.path.split('/').last)
-      .toList();
+  final seen = <String>{};
+  final names = <String>[];
+  Future<void> scanDir(Directory dir) async {
+    if (!await dir.exists()) return;
+    await for (final f in dir.list(followLinks: false)) {
+      if (_isModelFilename(f.path)) {
+        final name = f.path.split('/').last;
+        if (seen.add(name)) names.add(name);
+      }
+    }
+  }
+
+  await scanDir(Directory(modelsDir));
+  if (Platform.isAndroid) {
+    await scanDir(Directory(await _fallbackLlmDir()));
+  }
+  return names;
 }
 
 Future<int> getModelSize(String path) async {

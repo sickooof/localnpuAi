@@ -207,6 +207,17 @@ static bool isRpcDevice(ggml_backend_dev_t dev) {
     return name && std::strncmp(name, "RPC", 3) == 0;
 }
 
+/// Returns true when the local Vulkan device is an Adreno GPU (whose mobile
+/// Vulkan driver has known crashes on generic graph op_offload during prefill).
+static bool isAdrenoGpu(ggml_backend_dev_t dev) {
+    if (!dev) return false;
+    const char* desc = ggml_backend_dev_description(dev);
+    if (!desc) return false;
+    std::string lower(desc);
+    for (char& ch : lower) ch = (char)std::tolower((unsigned char)ch);
+    return lower.find("adreno") != std::string::npos;
+}
+
 /// First local GPU device registered by a loaded backend, or nullptr.
 static ggml_backend_dev_t firstGpuDevice() {
     for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
@@ -813,10 +824,29 @@ Java_com_write4me_llama_1flutter_1android_LlamaFlutterAndroidPlugin_nativeLoadMo
         g_capture_load_error = true;
     }
 
-    // Load model
-    g_model = llama_model_load_from_file(model_path, model_params);
+    // Load model (keeping a copy of path in std::string in case GPU init fails
+    // and we need to fall back cleanly to CPU without failing the load).
+    const std::string model_path_str(model_path);
     env->ReleaseStringUTFChars(path, model_path);
-    
+
+    g_model = llama_model_load_from_file(model_path_str.c_str(), model_params);
+
+    if (!g_model && model_params.n_gpu_layers > 0 && !has_cluster) {
+        LOGI("GPU model load failed with n_gpu_layers=%d — retrying on CPU",
+             (int)model_params.n_gpu_layers);
+        consumeLoadError();
+        {
+            std::lock_guard<std::mutex> lock(g_load_log_mutex);
+            g_load_error.clear();
+            g_load_buffers.clear();
+            g_capture_load_error = true;
+        }
+        model_params.n_gpu_layers = 0;
+        model_params.devices = no_gpu_devices;
+        n_gpu_layers = 0;
+        g_model = llama_model_load_from_file(model_path_str.c_str(), model_params);
+    }
+
     if (!g_model) {
         const std::string detail = consumeLoadError();
         const std::string message = detail.empty()
@@ -835,12 +865,26 @@ Java_com_write4me_llama_1flutter_1android_LlamaFlutterAndroidPlugin_nativeLoadMo
     
     // Memory optimization: reduce memory usage by limiting batch processing
     ctx_params.n_batch = 512;  // Process smaller batches to reduce memory spikes
-    // Don't push CPU-resident tensor ops to the GPU in CPU-only mode, nor
-    // over Wi-Fi to a worker in cluster mode.
-    ctx_params.op_offload = n_gpu_layers != 0 && !has_cluster;
+    // Don't push CPU-resident tensor ops to the GPU in CPU-only mode,
+    // over Wi-Fi in cluster mode, or on Adreno Vulkan drivers (prefill stability).
+    ctx_params.op_offload = model_params.n_gpu_layers != 0 &&
+                            !has_cluster &&
+                            !isAdrenoGpu(firstGpuDevice());
 
     // Create context (using new API)
     g_ctx = llama_init_from_model(g_model, ctx_params);
+    if (!g_ctx && model_params.n_gpu_layers > 0 && !has_cluster) {
+        LOGI("GPU context creation failed — falling back to CPU");
+        llama_model_free(g_model);
+        g_model = nullptr;
+        model_params.n_gpu_layers = 0;
+        model_params.devices = no_gpu_devices;
+        ctx_params.op_offload = false;
+        g_model = llama_model_load_from_file(model_path_str.c_str(), model_params);
+        if (g_model) {
+            g_ctx = llama_init_from_model(g_model, ctx_params);
+        }
+    }
     if (!g_ctx) {
         llama_model_free(g_model);
         g_model = nullptr;
@@ -1115,7 +1159,17 @@ Java_com_write4me_llama_1flutter_1android_LlamaFlutterAndroidPlugin_nativeGenera
         n_keep++;
     }
     if (n_keep >= tokens.size()) n_keep = tokens.size() - 1;
-    llama_memory_seq_rm(llama_get_memory(g_ctx), 0, (llama_pos)n_keep, -1);
+    // Hybrid/recurrent models (e.g. Qwen3.5 Gated DeltaNet) or SWA layers
+    // cannot remove a partial sequence range. Fall back to clearing memory
+    // so llama_decode never sees a corrupted state.
+    if (n_keep > 0 &&
+        !llama_memory_seq_rm(llama_get_memory(g_ctx), 0, (llama_pos)n_keep, -1)) {
+        LOGI("Partial KV seq_rm failed at n_keep=%zu — clearing memory", n_keep);
+        llama_memory_clear(llama_get_memory(g_ctx), true);
+        n_keep = 0;
+    } else if (n_keep == 0) {
+        llama_memory_clear(llama_get_memory(g_ctx), true);
+    }
     g_cached_tokens.resize(n_keep);
     g_n_past = (int)n_keep;
     LOGI("Prompt: %zu tokens, %zu reused from cache, %zu to process",
@@ -1124,6 +1178,7 @@ Java_com_write4me_llama_1flutter_1android_LlamaFlutterAndroidPlugin_nativeGenera
     // Process prompt in batches to handle long inputs
     const int max_batch_size = 512;
     int tokens_processed = (int)n_keep;
+    bool retried_clean = false;
 
     while (tokens_processed < (int)tokens.size()) {
         batch.n_tokens = 0;
@@ -1140,6 +1195,16 @@ Java_com_write4me_llama_1flutter_1android_LlamaFlutterAndroidPlugin_nativeGenera
 
         int decode_result = llama_decode(g_ctx, batch);
         if (decode_result != 0) {
+            if (!retried_clean && n_keep > 0) {
+                LOGI("Decode failed with reused prefix (code=%d) — retrying with clean KV memory", decode_result);
+                retried_clean = true;
+                llama_memory_clear(llama_get_memory(g_ctx), true);
+                g_cached_tokens.clear();
+                g_n_past = 0;
+                n_keep = 0;
+                tokens_processed = 0;
+                continue;
+            }
             LOGE("❌ DECODE FAILED! Result code: %d", decode_result);
             llama_batch_free(batch);
             jclass exception = env->FindClass("java/lang/RuntimeException");

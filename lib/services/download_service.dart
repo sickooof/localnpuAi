@@ -53,8 +53,11 @@ class DownloadService extends GetxService with WidgetsBindingObserver {
 
   Future<String> get modelsDir async => await platform_dl.getModelsDir();
 
+  Future<String> get writableModelsDir async =>
+      await platform_dl.getModelsDir(requestPermission: true);
+
   Future<String> modelPath(String filename) async {
-    return '${await modelsDir}/$filename';
+    return await platform_dl.resolveExistingModelPath(filename);
   }
 
   Future<bool> isModelDownloaded(String filename) async {
@@ -271,7 +274,7 @@ class DownloadService extends GetxService with WidgetsBindingObserver {
 
     if (Platform.isAndroid) {
       try {
-        final modelsDirectory = await modelsDir;
+        final modelsDirectory = await writableModelsDir;
         final result = await platform_dl.startNativeDownload(
           url: url,
           filename: filename,
@@ -301,7 +304,8 @@ class DownloadService extends GetxService with WidgetsBindingObserver {
     DownloadProgress downloadProgress, {
     String? authToken,
   }) async {
-    final savePath = await modelPath(filename);
+    final saveDir = await writableModelsDir;
+    final savePath = '$saveDir/$filename';
     downloadProgress.startedAt = DateTime.now();
     try {
       final result = await platform_dl.downloadModel(

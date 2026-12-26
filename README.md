@@ -177,6 +177,42 @@ flutter build web --release
 
 ---
 
+## Hexagon V73 NPU Fork Extensions (SM8635 / Realme GT 6)
+
+This fork extends [PrivateLM](https://github.com/orailnoor/cross-platform-llm-client) with dual Qualcomm Hexagon NPU engines in a single Android APK:
+
+- **NPU LLM Inference (`com.privatelm/npu_llm`)** — Runs precompiled ExecuTorch QNN `.pte` bundles (such as `hybrid_llama_qnn.pte` for Qwen3-0.6B on SM8635 / Hexagon V73 / 4 MB VTCM) via bundled `qnn_llama_runner` (ExecuTorch `a1430ab` / `1.8.0` + matched QAIRT `v2.44.0.260225` V73 runtime libs). Includes VTCM & Hexagon architecture guardrails, explicit `QnnDsp <E>` diagnostics, context-budgeted prompt history, and live `tok/s` reporting (`Ready · NPU · PTE`).
+- **NPU Image Generation (`com.privatelm/nightmare_sd`)** — Integrates Nightmare Mobile's Hexagon V73 Stable Diffusion / DiT engine with `/imagine` and an inline NPU image drawer.
+- **Public Storage Layout** — Stores downloadable/imported models under `/storage/emulated/0/Download/PrivateLM/{llm,npu_llm,sd_models}` while keeping executable QNN runtime `.so` libraries in internal app storage.
+
+### Restoring Large Prebuilt Binaries
+
+Prebuilt NPU binaries (`privatelm-npu-binaries.zip`) and signing keys are intentionally excluded from Git to keep the repo lightweight and stay well below GitHub's 100 MB file limit. Extract `privatelm-npu-binaries.zip` into the repository root before building:
+
+```powershell
+Expand-Archive -Path privatelm-npu-binaries.zip -DestinationPath . -Force
+flutter pub get
+$env:PRIVATELM_ALLOW_DEBUG_RELEASE_SIGNING = "true"
+flutter build apk --release --split-per-abi
+```
+
+---
+
+## Acknowledgments & Credits
+
+This fork builds upon the open-source work of the following authors and projects:
+
+- **[PrivateLM (`cross-platform-llm-client`)](https://github.com/orailnoor/cross-platform-llm-client)** by **@orailnoor** — The base cross-platform Flutter LLM client, UI, Hive persistence, and cloud/local inference architecture (MIT License).
+- **[Nightmare Mobile](https://github.com/AbrahamPaulJ/nightmare-mobile)** by **@AbrahamPaulJ** — Hexagon V73 NPU Stable Diffusion / DiT backend (`DeviceProbe`, `BackendProcess`, `ModelCatalog`, `QnnPack`, `UnixHttpConnection`, `libstable_diffusion_core.so`, and `foxlet-release.aar`).
+- **[snapdragon-npu-llm](https://github.com/avisre/snapdragon-npu-llm)** by **@avisre** — ExecuTorch QNN `qnn_llama_runner` integration approach and Qualcomm Hexagon NPU LLM documentation.
+- **@K9FxNa** (Hugging Face) — Reference ExecuTorch QNN `.pte` model bundles (`K9FxNa/Qwen3-0.6B-SM8550-Hybrid`, `K9FxNa/Qwen3-0.6B-SM8450-Hybrid`).
+- **[Llama-Flutter (`llama_flutter_android`)](https://github.com/dragneel2074/Llama-Flutter)** by **@dragneel2074** — Android Flutter plugin wrapping `llama.cpp` for local GGUF CPU/Vulkan inference (MIT License).
+- **[llama.cpp](https://github.com/ggml-org/llama.cpp)** by **ggml-org** — Core GGUF inference engine.
+- **[PyTorch ExecuTorch](https://github.com/pytorch/executorch)** (`a1430ab` / `1.8.0`) & **Qualcomm AI Runtime (QAIRT)** (`v2.44.0.260225` / `2.51`) — On-device NPU graph compilation and Hexagon HTP runtime.
+- **[locally-uncensored](https://github.com/PurpleDoubleD/locally-uncensored)** by **@PurpleDoubleD** — Companion local AI project explored alongside this build.
+
+---
+
 ## License
 
 MIT — see [LICENSE](./LICENSE) for details.

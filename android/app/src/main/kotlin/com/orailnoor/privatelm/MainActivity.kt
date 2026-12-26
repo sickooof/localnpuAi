@@ -1,21 +1,28 @@
 package com.orailnoor.privatelm
 
+import android.Manifest
 import android.app.AlertDialog
 import android.app.AlarmManager
 import android.app.DownloadManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.ActivityCompat
 import androidx.core.content.FileProvider
+import com.orailnoor.privatelm.npu.StoragePaths
 import android.util.Log
 import android.os.Handler
 import android.os.Looper
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import com.orailnoor.privatelm.npu.BackendProcess
+import com.orailnoor.privatelm.npu.NightmareSdPlugin
+import com.orailnoor.privatelm.npu.NpuLlmPlugin
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -29,16 +36,23 @@ class MainActivity : FlutterActivity() {
     private val importChannelName = "com.aichat.ai_chat/model_import"
     private val importRequestCode = 4207
     private val folderRequestCode = 4208
+    private val storageRequestCode = 4209
+    private val legacyStoragePermCode = 4210
     private var pendingFolderResult: MethodChannel.Result? = null
+    private var pendingStorageResult: MethodChannel.Result? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var importChannel: MethodChannel? = null
+    private var nightmareSdPlugin: NightmareSdPlugin? = null
+    private var npuLlmPlugin: NpuLlmPlugin? = null
     private var pendingImportResult: MethodChannel.Result? = null
     private var pendingModelsDir: String? = null
     private val monitoredInAppDownloads = ConcurrentHashMap.newKeySet<Long>()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        nightmareSdPlugin = NightmareSdPlugin(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        npuLlmPlugin = NpuLlmPlugin(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         importChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, importChannelName)
         importChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -220,6 +234,56 @@ class MainActivity : FlutterActivity() {
                 "restartApp" -> {
                     restartApp()
                     result.success(null)
+                }
+                "hasAllFilesAccess" -> {
+                    result.success(StoragePaths.hasExternalStorageAccess(this))
+                }
+                "requestAllFilesAccess" -> {
+                    if (StoragePaths.hasExternalStorageAccess(this)) {
+                        result.success(true)
+                        return@setMethodCallHandler
+                    }
+                    if (pendingStorageResult != null) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    pendingStorageResult = result
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivityForResult(intent, storageRequestCode)
+                        } catch (_: Exception) {
+                            try {
+                                val fallbackIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                startActivityForResult(fallbackIntent, storageRequestCode)
+                            } catch (e: Exception) {
+                                pendingStorageResult = null
+                                result.success(false)
+                            }
+                        }
+                    } else {
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(
+                                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                Manifest.permission.READ_EXTERNAL_STORAGE,
+                            ),
+                            legacyStoragePermCode,
+                        )
+                    }
+                }
+                "resolveModelDirs" -> {
+                    result.success(
+                        mapOf(
+                            "hasAllFilesAccess" to StoragePaths.hasExternalStorageAccess(this),
+                            "llm" to StoragePaths.llmModelsDir(this).absolutePath,
+                            "qnn_models" to StoragePaths.qnnModelsDir(this).absolutePath,
+                            "sd_models" to StoragePaths.sdModelsDir(this).absolutePath,
+                        )
+                    )
                 }
                 else -> result.notImplemented()
             }
@@ -655,6 +719,12 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == storageRequestCode) {
+            val res = pendingStorageResult
+            pendingStorageResult = null
+            res?.success(StoragePaths.hasExternalStorageAccess(this))
+            return
+        }
         if (requestCode == folderRequestCode) {
             handleFolderResult(resultCode, data)
             return
@@ -678,10 +748,13 @@ class MainActivity : FlutterActivity() {
 
         val filename = displayNameFor(uri)
         val lower = filename.lowercase()
-        if (!lower.endsWith(".gguf") && !lower.endsWith(".litertlm") && !lower.endsWith(".safetensors")) {
+        if (!lower.endsWith(".gguf") &&
+            !lower.endsWith(".litertlm") &&
+            !lower.endsWith(".pte") &&
+            !lower.endsWith(".safetensors")) {
             finishImportError(
                 "UNSUPPORTED_MODEL",
-                "Only .gguf, .litertlm, and .safetensors files can be imported."
+                "Only .gguf, .litertlm, .pte, and .safetensors files can be imported."
             )
             return
         }
@@ -766,7 +839,9 @@ class MainActivity : FlutterActivity() {
                         continue
                     }
                     val lower = name.lowercase()
-                    if (!lower.endsWith(".gguf") && !lower.endsWith(".litertlm") &&
+                    if (!lower.endsWith(".gguf") &&
+                        !lower.endsWith(".litertlm") &&
+                        !lower.endsWith(".pte") &&
                         !lower.endsWith(".safetensors")
                     ) continue
                     val size = if (c.isNull(3)) 0L else c.getLong(3)
@@ -967,5 +1042,26 @@ class MainActivity : FlutterActivity() {
 
     private fun sanitizeFilename(filename: String): String {
         return filename.replace(Regex("""[\\/:*?"<>|]"""), "_")
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == legacyStoragePermCode) {
+            val res = pendingStorageResult
+            pendingStorageResult = null
+            val granted = grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+            res?.success(granted || StoragePaths.hasExternalStorageAccess(this))
+        }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            BackendProcess.stop()
+        }
+        super.onDestroy()
     }
 }

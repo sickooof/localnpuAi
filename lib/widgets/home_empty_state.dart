@@ -293,16 +293,21 @@ class _ModelCard extends StatelessWidget {
           meta = 'Loading · ${(inf.modelLoadProgress.value * 100).round()}%';
           dot = t.orange;
         case _ModelState.readyText:
-          final runtime =
-              inf.loadedModelRuntime.value == 'litert' ? 'LiteRT' : 'GGUF';
+          final runtime = switch (inf.loadedModelRuntime.value) {
+            'npu_llm' => 'PTE',
+            'litert' => 'LiteRT',
+            _ => 'GGUF',
+          };
           icon = Icons.memory_rounded;
           title = _prettyModel(inf.loadedModelName.value);
           meta = [
             'Ready',
-            Get.isRegistered<ClusterService>()
-              ? Get.find<ClusterService>().splitSummary ??
-                  (inf.isGpuAccelerated.value ? 'GPU' : 'CPU')
-              : (inf.isGpuAccelerated.value ? 'GPU' : 'CPU'),
+            inf.loadedModelRuntime.value == 'npu_llm'
+                ? 'NPU'
+                : Get.isRegistered<ClusterService>()
+                    ? Get.find<ClusterService>().splitSummary ??
+                        (inf.isGpuAccelerated.value ? 'GPU' : 'CPU')
+                    : (inf.isGpuAccelerated.value ? 'GPU' : 'CPU'),
             runtime,
           ].join(' · ');
           dot = t.green;

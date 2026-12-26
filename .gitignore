@@ -91,3 +91,16 @@ reference_local_diffusion/
 # Prebuilt llama.cpp for iOS (scripts/build_llama_ios.sh)
 local_plugins/llama_flutter_android/ios/llama_ios/*
 !local_plugins/llama_flutter_android/ios/llama_ios/README.md
+
+# Generated Android build report
+android/build/
+
+# Prebuilt Hexagon NPU / QNN / ExecuTorch binaries (stored externally in Google Drive backup)
+android/app/libs/*.aar
+android/app/src/main/assets/npu_llm_qnn.zip
+android/app/src/main/assets/ditlibs/
+android/app/src/main/assets/npu/
+android/app/src/main/jniLibs/arm64-v8a/libqnn_executorch_backend.so
+android/app/src/main/jniLibs/arm64-v8a/libqnn_llama_runner.so
+android/app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
+android/app/src/main/jniLibs/arm64-v8a/libomp.so

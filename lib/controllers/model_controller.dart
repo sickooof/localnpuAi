@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -8,6 +9,8 @@ import '../services/download_service.dart';
 import '../services/gguf_metadata.dart';
 import '../services/inference_service.dart';
 import '../services/local_image_service.dart';
+import '../services/npu_llm_service.dart';
+import '../services/nightmare_sd_service.dart';
 import '../services/hive_service.dart';
 import '../services/app_log_service.dart';
 import '../services/device_info_service.dart';
@@ -67,6 +70,8 @@ class ModelController extends GetxController {
 
   /// Apple Neural Engine (Core ML) models are only usable on Apple devices.
   static bool get supportsAppleNpu => Platform.isIOS || Platform.isMacOS;
+  static bool get supportsAndroidNpu => !kIsWeb && Platform.isAndroid;
+  static bool get supportsNpuTab => supportsAppleNpu || supportsAndroidNpu;
 
   static const localFilters = [
     'general',
@@ -142,7 +147,7 @@ class ModelController extends GetxController {
     availableModels.value = AppConstants.availableModels
         .map((m) => AiModel.fromMap(m))
         // Core ML (Apple NPU) models only run on iOS/macOS.
-        .where((m) => supportsAppleNpu || !isNpuModel(m))
+        .where((m) => supportsAppleNpu || !_isAppleNpuModel(m))
         .toList()
       ..addAll(customModels);
     refreshDownloaded();
@@ -162,6 +167,92 @@ class ModelController extends GetxController {
       _customModelsKey,
       customModels.map((m) => m.toMap()).toList(),
     );
+  }
+
+  Future<void> pickNpuBundleFolder() async {
+    if (!supportsAndroidNpu || !Get.isRegistered<NpuLlmService>()) return;
+    try {
+      final dirPath = await FilePicker.getDirectoryPath(
+        dialogTitle: 'Select ExecuTorch QNN Bundle Folder',
+      );
+      if (dirPath == null || dirPath.trim().isEmpty) return;
+
+      final err =
+          await Get.find<NpuLlmService>().registerBundleOrPte(dirPath);
+      if (err != null) {
+        showToast('Invalid NPU Bundle', err, tone: ToastTone.warning);
+        return;
+      }
+      await refreshDownloaded();
+      localFilter.value = 'npu';
+      showToast(
+        'NPU Bundle Added',
+        'Registered ${dirPath.split('/').last} for Hexagon NPU.',
+        tone: ToastTone.success,
+      );
+    } catch (e) {
+      Get.find<AppLogService>()
+          .error('pickNpuBundleFolder failed', details: e);
+      showToast('Folder Picker Failed', '$e', tone: ToastTone.error);
+    }
+  }
+
+  Future<void> pickNpuPteFile() async {
+    if (!supportsAndroidNpu || !Get.isRegistered<NpuLlmService>()) return;
+    try {
+      final picked = await FilePicker.pickFiles(
+        dialogTitle: 'Select ExecuTorch QNN .pte Model',
+        type: FileType.any,
+      );
+      final ptePath = picked?.files.single.path;
+      if (ptePath == null || ptePath.trim().isEmpty) return;
+      if (!ptePath.toLowerCase().endsWith('.pte')) {
+        showToast('Unsupported File', 'Select an ExecuTorch .pte model file.',
+            tone: ToastTone.warning);
+        return;
+      }
+
+      final err =
+          await Get.find<NpuLlmService>().registerBundleOrPte(ptePath);
+      if (err != null) {
+        showToast('Invalid .pte Bundle', err, tone: ToastTone.warning);
+        return;
+      }
+      await refreshDownloaded();
+      localFilter.value = 'npu';
+      showToast(
+        'NPU Model Added',
+        'Registered ${ptePath.split('/').last} for Hexagon NPU.',
+        tone: ToastTone.success,
+      );
+    } catch (e) {
+      Get.find<AppLogService>().error('pickNpuPteFile failed', details: e);
+      showToast('Picker Failed', '$e', tone: ToastTone.error);
+    }
+  }
+
+  Future<void> downloadHfNpuRepo(String repoInput) async {
+    if (!supportsAndroidNpu || !Get.isRegistered<NpuLlmService>()) return;
+    final svc = Get.find<NpuLlmService>();
+    if (svc.isDownloadingRepo.value) {
+      showToast('Download Active', 'Wait for the current repo download.',
+          tone: ToastTone.info);
+      return;
+    }
+    try {
+      final dest = await svc.downloadHuggingFaceBundle(repoInput);
+      await refreshDownloaded();
+      localFilter.value = 'npu';
+      showToast(
+        'NPU Bundle Ready',
+        'Saved to PrivateLM/npu_llm/${dest.split('/').last}. Tap Load to run on NPU.',
+        tone: ToastTone.success,
+      );
+    } catch (e) {
+      Get.find<AppLogService>()
+          .error('HuggingFace NPU download failed', details: e);
+      showToast('Download Failed', '$e', tone: ToastTone.error);
+    }
   }
 
   Future<void> refreshDownloaded() async {
@@ -221,7 +312,55 @@ class ModelController extends GetxController {
 
     // Remove any imported models that are no longer downloaded
     availableModels.removeWhere(
-        (model) => model.isImported && !files.contains(model.filename));
+        (model) =>
+            model.isImported &&
+            model.runtime != AiModel.runtimeNpuLlm &&
+            model.runtime != AiModel.runtimeNightmareSd &&
+            !files.contains(model.filename));
+
+    // Discover Qualcomm Hexagon NPU ExecuTorch QNN LLMs (`com.privatelm/npu_llm`) & SD NPU models (`Nightmare`)
+    if (supportsAndroidNpu) {
+      availableModels.removeWhere((m) =>
+          m.runtime == AiModel.runtimeNpuLlm ||
+          m.runtime == AiModel.runtimeNightmareSd);
+
+      if (Get.isRegistered<NpuLlmService>()) {
+        final npuModels = await Get.find<NpuLlmService>().listModels();
+        for (final nm in npuModels) {
+          if (!files.contains(nm.path)) files.add(nm.path);
+          fileSizes[nm.path] = nm.sizeBytes;
+          availableModels.add(AiModel(
+            name: '${nm.name} (Hexagon NPU)',
+            filename: nm.path,
+            url: nm.path,
+            size: DownloadService.formatBytes(nm.sizeBytes),
+            description:
+                'ExecuTorch QNN .pte bundle (${nm.decoderVersion}) on Hexagon NPU',
+            template: 'chatml',
+            runtime: AiModel.runtimeNpuLlm,
+            isImported: true,
+          ));
+        }
+      }
+
+      if (Get.isRegistered<NightmareSdService>()) {
+        final sdModels = await Get.find<NightmareSdService>().listModels();
+        for (final sm in sdModels) {
+          if (!files.contains(sm.path)) files.add(sm.path);
+          availableModels.add(AiModel(
+            name: '${sm.label} (NPU Image)',
+            filename: sm.path,
+            url: sm.path,
+            size: '${sm.defaultWidth}x${sm.defaultHeight}',
+            description: 'Nightmare NPU (${sm.backendType}) — use /imagine <prompt>',
+            template: 'sd',
+            runtime: AiModel.runtimeNightmareSd,
+            isImported: true,
+          ));
+        }
+      }
+      downloadedFiles.value = files;
+    }
 
     if (localFilter.value.isEmpty) {
       localFilter.value = defaultLocalFilter;
@@ -318,7 +457,7 @@ class ModelController extends GetxController {
       _download.activeDownloads.containsKey(filename);
 
   void setLocalFilter(String filter) {
-    if (filter == 'npu' && !supportsAppleNpu) return;
+    if (filter == 'npu' && !supportsNpuTab) return;
     if (localFilters.contains(filter)) {
       localFilter.value = filter;
     }
@@ -343,6 +482,7 @@ class ModelController extends GetxController {
   bool isImageModel(AiModel model) {
     final lower = model.filename.toLowerCase();
     return model.runtime == AiModel.runtimeSd ||
+        model.runtime == AiModel.runtimeNightmareSd ||
         lower.endsWith('.safetensors') ||
         lower.endsWith('.coreml') ||
         lower.endsWith('.mlpackage') ||
@@ -366,11 +506,17 @@ class ModelController extends GetxController {
       !isImageModel(model) &&
       !isNpuModel(model);
 
-  bool isNpuModel(AiModel model) {
+  bool _isAppleNpuModel(AiModel model) {
     final lower = model.filename.toLowerCase();
     return lower.endsWith('.mlmodelc') ||
         lower.endsWith('.mlpackage') ||
         lower.contains('coreml');
+  }
+
+  bool isNpuModel(AiModel model) {
+    return model.runtime == AiModel.runtimeNpuLlm ||
+        model.runtime == AiModel.runtimeNightmareSd ||
+        _isAppleNpuModel(model);
   }
 
   String modelSizeLabel(AiModel model) {
@@ -601,9 +747,39 @@ class ModelController extends GetxController {
           tone: ToastTone.warning);
       return;
     }
-    final path = await _download.modelPath(filename);
     final model =
         availableModels.firstWhereOrNull((m) => m.filename == filename);
+    if (model?.runtime == AiModel.runtimeNpuLlm) {
+      final result = await _inference.loadModel(
+        model!.filename,
+        modelName: model.name,
+        modelRuntime: AiModel.runtimeNpuLlm,
+      );
+      if (_inference.isModelLoaded.value) {
+        await _settings.setInferenceMode('local');
+        showToast('NPU LLM Loaded', result, tone: ToastTone.success);
+      } else {
+        _showLoadFailedSheet(model.name, result);
+      }
+      return;
+    }
+    if (model?.runtime == AiModel.runtimeNightmareSd) {
+      if (Get.isRegistered<NightmareSdService>()) {
+        final svc = Get.find<NightmareSdService>();
+        final matched = svc.installedModels
+            .firstWhereOrNull((e) => e.path == model!.filename);
+        if (matched != null) {
+          svc.selectedModelId.value = matched.id;
+        }
+        showToast(
+          'NPU Image Model Selected',
+          '${model!.name} selected. Use /imagine <prompt> in chat.',
+          tone: ToastTone.success,
+        );
+      }
+      return;
+    }
+    final path = await _download.modelPath(filename);
     if (_isAuxiliaryImageFile(filename)) {
       showToast(
         'Helper File',
@@ -1145,9 +1321,10 @@ class ModelController extends GetxController {
 
         if (!lower.endsWith('.gguf') &&
             !lower.endsWith('.litertlm') &&
+            !lower.endsWith('.pte') &&
             !lower.endsWith('.safetensors')) {
           showToast('Unsupported Model',
-              'Only .gguf, .litertlm, and .safetensors files can be imported.',
+              'Only .gguf, .litertlm, .pte, and .safetensors files can be imported.',
               tone: ToastTone.warning);
           return;
         }
@@ -1174,7 +1351,7 @@ class ModelController extends GetxController {
           return;
         }
 
-        final modelsDir = await _download.modelsDir;
+        final modelsDir = await _download.writableModelsDir;
         final destPath = '$modelsDir/$filename';
         final partPath = '$destPath.part';
         partialImportPath = partPath;
@@ -1240,10 +1417,11 @@ class ModelController extends GetxController {
       importTotalBytes.value = 0;
       importBytesPerSecond.value = 0;
 
+      final modelsDir = await _download.writableModelsDir;
       final result =
           await _androidImportChannel.invokeMapMethod<String, dynamic>(
         'pickAndImportModel',
-        {'modelsDir': await _download.modelsDir},
+        {'modelsDir': modelsDir},
       );
 
       if (result?['cancelled'] == true) return;
@@ -1313,7 +1491,7 @@ class ModelController extends GetxController {
           tone: ToastTone.warning);
       return;
     }
-    final modelsDir = await _download.modelsDir;
+    final modelsDir = await _download.writableModelsDir;
     var imported = 0;
     final failed = <String>[];
     isImporting.value = true;

@@ -513,6 +513,13 @@ class LlamaFlutterAndroidPlugin : FlutterPlugin, LlamaHostApi, ActivityAware {
             "unknown (API ${Build.VERSION.SDK_INT})"
         }
 
+    private fun isAdreno735OrSm8635(gpuName: String): Boolean {
+        val name = gpuName.lowercase()
+        val isSm8635 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            Build.SOC_MODEL.uppercase().contains("SM8635")
+        return isSm8635 || (name.contains("adreno") && name.contains("735"))
+    }
+
     private fun computeRecommendedLayers(
         vulkanSupported: Boolean,
         gpuName: String,
@@ -523,10 +530,14 @@ class LlamaFlutterAndroidPlugin : FlutterPlugin, LlamaHostApi, ActivityAware {
         val safeRam = (freeRamBytes * 0.7).toLong()
         // Phone GPUs share system RAM (UMA), so offloading needs no extra
         // memory and partial offload only adds CPU<->GPU traffic: all or none.
+        // Exception: SM8635 / Adreno 735 Vulkan drivers frequently abort during
+        // full prefill offload with NDK glslc shaders or alongside QNN FastRPC,
+        // so cap recommended layers conservatively when not forced.
         return when {
             !vulkanSupported -> 0
             isBlockedGpu(gpuName) && !isGpuForced() -> 0
             safeRam < GB -> 0 // too little free RAM for GPU buffers + driver
+            isAdreno735OrSm8635(gpuName) && !isGpuForced() -> 12
             else -> 99
         }
     }
