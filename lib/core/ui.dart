@@ -50,21 +50,21 @@ class AppTokens {
     final d = Theme.of(context).brightness == Brightness.dark;
     return AppTokens._(
       isDark: d,
-      bg: d ? Colors.black : Colors.white,
-      text: d ? Colors.white : const Color(0xFF0B0B0C),
-      muted: d ? const Color(0xFF8E8E93) : const Color(0xFF6E6E73),
+      bg: d ? Colors.black : const Color(0xFFF2F2F7),
+      text: d ? Colors.white : const Color(0xFF000000),
+      muted: d ? const Color(0xFF98989F) : const Color(0xFF6E6E73),
       faint: d ? const Color(0xFF5A5A5F) : const Color(0xFFAEAEB2),
       accent: d ? const Color(0xFF0A84FF) : const Color(0xFF007AFF),
-      surface: d ? const Color(0xFF141416) : const Color(0xFFF5F5F7),
-      surfacePressed: d ? const Color(0xFF1E1E21) : const Color(0xFFEBEBED),
+      surface: d ? const Color(0xFF1C1C1E) : Colors.white,
+      surfacePressed: d ? const Color(0xFF2C2C2E) : const Color(0xFFEBEBF0),
       fill: d
-          ? Colors.white.withValues(alpha: 0.08)
-          : Colors.black.withValues(alpha: 0.05),
+          ? Colors.white.withValues(alpha: 0.10)
+          : Colors.black.withValues(alpha: 0.055),
       outline: d
-          ? Colors.white.withValues(alpha: 0.14)
-          : Colors.black.withValues(alpha: 0.10),
+          ? Colors.white.withValues(alpha: 0.16)
+          : Colors.black.withValues(alpha: 0.08),
       hairline: d
-          ? Colors.white.withValues(alpha: 0.07)
+          ? Colors.white.withValues(alpha: 0.10)
           : Colors.black.withValues(alpha: 0.06),
       green: d ? const Color(0xFF30D158) : const Color(0xFF28A745),
       orange: d ? const Color(0xFFFF9F0A) : const Color(0xFFE08600),
@@ -119,9 +119,9 @@ PreferredSizeWidget appScreenBar(
     titleSpacing: leading == null && !showBack ? 20 : 0,
     title: Text(title,
         style: GoogleFonts.inter(
-            fontSize: 22,
+            fontSize: 24,
             fontWeight: FontWeight.w700,
-            letterSpacing: -0.6,
+            letterSpacing: -0.7,
             color: t.text)),
     actions: [...?actions, const SizedBox(width: 6)],
   );
@@ -206,20 +206,40 @@ class AppCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = AppTokens.of(context);
-    return Material(
-      color: outlined ? Colors.transparent : t.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-            color: outlined ? t.outline : t.hairline,
-            width: outlined ? 1 : 0.5),
-      ),
+    return Container(
+      decoration: outlined
+          ? BoxDecoration(
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: t.outline, width: 0.9),
+            )
+          : BoxDecoration(
+              color: t.surface,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: t.isDark
+                    ? Colors.white.withValues(alpha: 0.11)
+                    : Colors.black.withValues(alpha: 0.05),
+                width: 0.6,
+              ),
+              boxShadow: t.isDark
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.035),
+                        blurRadius: 16,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+            ),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        splashFactory: NoSplash.splashFactory,
-        highlightColor: t.surfacePressed,
-        child: Padding(padding: padding, child: child),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: t.surfacePressed,
+          child: Padding(padding: padding, child: child),
+        ),
       ),
     );
   }
@@ -249,8 +269,22 @@ class AppGroup extends StatelessWidget {
           ? null
           : BoxDecoration(
               color: t.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: t.hairline, width: 0.5),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: t.isDark
+                    ? Colors.white.withValues(alpha: 0.11)
+                    : Colors.black.withValues(alpha: 0.05),
+                width: 0.6,
+              ),
+              boxShadow: t.isDark
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.035),
+                        blurRadius: 16,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
             ),
       clipBehavior: flat ? Clip.none : Clip.antiAlias,
       child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -304,8 +338,22 @@ class _CollapsibleCardState extends State<CollapsibleCard> {
     return Container(
       decoration: BoxDecoration(
         color: t.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: t.hairline, width: 0.5),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: t.isDark
+              ? Colors.white.withValues(alpha: 0.11)
+              : Colors.black.withValues(alpha: 0.05),
+          width: 0.6,
+        ),
+        boxShadow: t.isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.035),
+                  blurRadius: 16,
+                  offset: const Offset(0, 4),
+                ),
+              ],
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(mainAxisSize: MainAxisSize.min, children: [

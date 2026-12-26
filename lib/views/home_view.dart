@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -41,7 +42,7 @@ class HomeView extends GetView<HomeController> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Obx(() => Scaffold(
           key: controller.scaffoldKey,
-          backgroundColor: isDark ? Colors.black : Colors.white,
+          backgroundColor: isDark ? Colors.black : const Color(0xFFF2F2F7),
           drawer: const ChatDrawer(),
           drawerScrimColor: Colors.black.withValues(alpha: isDark ? 0.6 : 0.32),
           // Edge-swipe only where the sidebar makes sense.
@@ -78,63 +79,103 @@ class HomeView extends GetView<HomeController> {
 
   Widget _buildBottomNav(BuildContext context, bool isDark) {
     final accent = isDark ? const Color(0xFF0A84FF) : const Color(0xFF007AFF);
-    final muted = isDark ? const Color(0xFF7C7C80) : const Color(0xFF8E8E93);
+    final muted = isDark ? const Color(0xFF98989F) : const Color(0xFF6E6E73);
     final current = controller.currentTab.value;
+    // Current iOS 26 Liquid Glass floating capsule tab bar.
     return Container(
-      decoration: BoxDecoration(
-        color: isDark ? Colors.black : Colors.white,
-        border: Border(
-            top: BorderSide(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.08),
-          width: 0.5,
-        )),
-      ),
+      color: Colors.transparent,
       child: SafeArea(
         top: false,
-        child: SizedBox(
-          height: 54,
-          child: Row(children: [
-            for (var i = 0; i < _tabs.length; i++)
-              Expanded(
-                child: Semantics(
-                  selected: current == i,
-                  button: true,
-                  label: _tabs[i].label,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      if (current != i) Haptics.selectionClick();
-                      controller.changeTab(i);
-                    },
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 160),
-                          child: Icon(
-                            current == i ? _tabs[i].activeIcon : _tabs[i].icon,
-                            key: ValueKey(current == i),
-                            size: 23,
-                            color: current == i ? accent : muted,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(_tabs[i].label,
-                            style: GoogleFonts.inter(
-                                fontSize: 10.5,
-                                letterSpacing: 0.1,
-                                fontWeight: current == i
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
-                                color: current == i ? accent : muted)),
-                      ],
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+          child: Container(
+            height: 62,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(32),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.50 : 0.12),
+                  blurRadius: 26,
+                  offset: const Offset(0, 10),
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(32),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF1C1C1E).withValues(alpha: 0.78)
+                        : Colors.white.withValues(alpha: 0.80),
+                    borderRadius: BorderRadius.circular(32),
+                    border: Border.all(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.18)
+                          : Colors.white.withValues(alpha: 0.90),
+                      width: 0.8,
                     ),
                   ),
+                  child: Row(children: [
+                    for (var i = 0; i < _tabs.length; i++)
+                      Expanded(
+                        child: Semantics(
+                          selected: current == i,
+                          button: true,
+                          label: _tabs[i].label,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              if (current != i) Haptics.selectionClick();
+                              controller.changeTab(i);
+                            },
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              decoration: BoxDecoration(
+                                color: current == i
+                                    ? (isDark
+                                        ? Colors.white.withValues(alpha: 0.13)
+                                        : Colors.black.withValues(alpha: 0.065))
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(28),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  AnimatedSwitcher(
+                                    duration: const Duration(milliseconds: 160),
+                                    child: Icon(
+                                      current == i
+                                          ? _tabs[i].activeIcon
+                                          : _tabs[i].icon,
+                                      key: ValueKey(current == i),
+                                      size: 22,
+                                      color: current == i ? accent : muted,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(_tabs[i].label,
+                                      style: GoogleFonts.inter(
+                                          fontSize: 10.5,
+                                          letterSpacing: -0.05,
+                                          fontWeight: current == i
+                                              ? FontWeight.w600
+                                              : FontWeight.w500,
+                                          color: current == i ? accent : muted)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ]),
                 ),
               ),
-          ]),
+            ),
+          ),
         ),
       ),
     );

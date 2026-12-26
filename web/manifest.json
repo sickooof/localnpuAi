@@ -1,11 +1,11 @@
 {
-    "name": "PrivateLM",
-    "short_name": "PrivateLM",
+    "name": "localnpuAi",
+    "short_name": "localnpuAi",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "localnpuAi — On-Device Hexagon NPU & Local LLM Assistant.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

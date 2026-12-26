@@ -1,5 +1,5 @@
-name: privatelm
-description: AI Chat — Local/Cloud LLM Assistant
+name: localnpuai
+description: localnpuAi — On-Device Hexagon NPU & Local LLM Assistant
 publish_to: "none"
 version: 1.0.7+7
 

@@ -1,8 +1,8 @@
-# PrivateLM
+# localnpuAi
 
-[![Live Web App](https://img.shields.io/badge/Live_Demo-Try_Web_App-02569B?style=for-the-badge&logo=flutter&logoColor=white)](https://ai-chat-orailnoor.web.app/)
+A cross-platform Flutter AI client built with Qualcomm Hexagon V73 NPU support (ExecuTorch QNN `.pte` LLMs + Nightmare Mobile Stable Diffusion / DiT) alongside local GGUF (CPU/Vulkan) and cloud API inference.
 
-A production-ready, cross-platform AI chat client built with Flutter. It unifies local on-device LLM inference (Android) with cloud API access, giving users full control over how their models run.
+> **Forked & adapted from [PrivateLM (`cross-platform-llm-client`)](https://github.com/orailnoor/cross-platform-llm-client) by @orailnoor.** See [Acknowledgments & Credits](#acknowledgments--credits) below for full attribution.
 
 ![Image generation tested on Moto G71 (Snapdragon), Oneplus 10r (Mediatek), Pixel 6A (Tensor), Poco F1 (Snapdragon), Samsung s23 (Snapdragon) 4 steps fast](PrivateLM.png)
 _Image generation tested on Moto G71 (Snapdragon), Oneplus 10r (Mediatek), Pixel 6A (Tensor), Poco F1 (Snapdragon), Samsung s23 (Snapdragon) 4 steps fast_
@@ -177,7 +177,7 @@ flutter build web --release
 
 ---
 
-## Hexagon V73 NPU Fork Extensions (SM8635 / Realme GT 6)
+## localnpuAi — Hexagon V73 NPU Fork (SM8635 / Realme GT 6)
 
 This fork extends [PrivateLM](https://github.com/orailnoor/cross-platform-llm-client) with dual Qualcomm Hexagon NPU engines in a single Android APK:
 

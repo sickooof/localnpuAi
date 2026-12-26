@@ -19,7 +19,6 @@ import 'services/inference_service.dart';
 import 'services/cluster_service.dart';
 import 'services/cloud_service.dart';
 import 'services/download_service.dart';
-import 'services/update_service.dart';
 import 'services/device_info_service.dart';
 import 'services/local_image_service.dart';
 import 'services/nightmare_sd_service.dart';
@@ -92,7 +91,7 @@ void main() {
     Get.put(InferenceService());
     Get.put(CloudService());
     Get.put(DownloadService());
-    if (UpdateService.isSupported) Get.put(UpdateService(), permanent: true);
+    // App updates disabled for the localnpuAi fork (upstream updater targets PrivateLM).
     Get.put(LocalImageService());
     if (!kIsWeb) {
       Get.put(NightmareSdService(), permanent: true);
@@ -233,7 +232,7 @@ class PrivateLMApp extends StatelessWidget {
       final themeMode = settings.themeMode.value;
       final scale = settings.fontScale.value; // read here → Obx tracks it
       return GetMaterialApp(
-        title: 'PrivateLM',
+        title: 'localnpuAi',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.lightTheme,
         darkTheme: AppTheme.darkTheme,
