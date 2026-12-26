@@ -7,6 +7,8 @@ import '../widgets/home_empty_state.dart' show providerLabel;
 import '../services/inference_service.dart';
 import '../services/hive_service.dart';
 import '../services/local_image_service.dart';
+import '../services/nightmare_sd_service.dart';
+import '../services/npu_llm_service.dart';
 import '../services/device_info_service.dart';
 import '../services/device_info_native.dart' as platform_info;
 import '../ffi/sd_ffi_bindings.dart';
@@ -92,7 +94,7 @@ class SettingsView extends GetView<SettingsController> {
               _navRow(
                 context,
                 icon: Icons.speed_rounded,
-                title: 'GGUF & LiteRT',
+                title: 'GGUF, LiteRT & .pte',
                 value: switch (controller.liteRtPerformanceMode.value) {
                   'gpu_fast' => 'GPU fast',
                   'cpu_safe' => 'CPU safe',
@@ -529,22 +531,48 @@ class SettingsView extends GetView<SettingsController> {
       ),
     ];
     final t = AppTokens.of(context);
-    return AppGroup(dividerIndent: 60, children: [
-      for (final m in modes)
-        AppRow(
-          icon: m.icon,
-          title: m.title,
-          subtitle: m.subtitle,
-          selected: controller.liteRtPerformanceMode.value == m.value,
-          onTap: () => controller.setLiteRtPerformanceMode(m.value),
+    final npu = Get.isRegistered<NpuLlmService>()
+        ? Get.find<NpuLlmService>()
+        : null;
+    final socLabel = npu != null && npu.detectedSoc.value.isNotEmpty
+        ? '${npu.detectedSoc.value} · Hexagon V${npu.detectedArch.value} · ${npu.maxVtcmMb.value} MB VTCM'
+        : 'Qualcomm Hexagon HTP';
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      AppGroup(dividerIndent: 60, children: [
+        for (final m in modes)
+          AppRow(
+            icon: m.icon,
+            title: m.title,
+            subtitle: m.subtitle,
+            selected: controller.liteRtPerformanceMode.value == m.value,
+            onTap: () => controller.setLiteRtPerformanceMode(m.value),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          child: Text(
+              'Applies to GGUF and LiteRT models. Takes effect the next '
+              'time a model is loaded.',
+              style: t.small),
         ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-        child: Text(
-            'Applies to both GGUF and LiteRT models. Takes effect the next '
-            'time a model is loaded.',
-            style: t.small),
-      ),
+      ]),
+      const SectionHeader('Hexagon NPU (.pte LLMs)'),
+      AppGroup(dividerIndent: 60, children: [
+        AppRow(
+          icon: Icons.memory_rounded,
+          title: 'ExecuTorch QNN (.pte)',
+          subtitle: socLabel,
+          trailing: AppTag('NPU', color: t.accent),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+          child: Text(
+              'Supports precompiled .pte LLM bundles via qnn_llama_runner '
+              '(QAIRT v2.44.0.260225) across Hexagon V68 · V69 · V73 · V75 · V79 · V81 '
+              '(Snapdragon 888 through 8 Elite Gen 5). Bundles must match your '
+              'device\'s Hexagon architecture and VTCM limit (4 MB vs 8 MB).',
+              style: t.small),
+        ),
+      ]),
     ]);
   }
 
@@ -770,6 +798,37 @@ class SettingsView extends GetView<SettingsController> {
             Text('GPU is experimental and only used below GPU Safety size.',
                 style: t.small.copyWith(color: t.orange)),
           ],
+        ]),
+      ),
+      // NPU-powered SD / DiT info
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(
+              child: Text('NPU-powered SD / DiT (QNN .zip)',
+                  style: t.bodyStrong),
+            ),
+            if (Get.isRegistered<NightmareSdService>())
+              AppTag(
+                Get.find<NightmareSdService>().qnnRuntimeReady.value
+                    ? 'Ready'
+                    : 'Tap drawer',
+                color: Get.find<NightmareSdService>().qnnRuntimeReady.value
+                    ? t.green
+                    : t.accent,
+              )
+            else
+              AppTag('NPU', color: t.accent),
+          ]),
+          const SizedBox(height: 6),
+          Text(
+            'Supports Qualcomm Hexagon NPU Stable Diffusion and DiT image '
+            'generation using QNN .zip model bundles or extracted folders '
+            '(Hexagon V69–V85). Import bundles from the Chat image drawer; '
+            'files extract to Download/PrivateLM/sd_models.',
+            style: t.small,
+          ),
         ]),
       ),
     ]);

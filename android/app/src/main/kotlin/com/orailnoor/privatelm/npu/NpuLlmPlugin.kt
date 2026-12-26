@@ -27,9 +27,10 @@ import java.util.zip.ZipInputStream
  *
  * - Executable `libqnn_llama_runner.so` & `libqnn_executorch_backend.so` live in
  *   `nativeLibraryDir` (`apk_data_file` SELinux context for Android W^X).
- * - Matched V73 QNN runtime `.so` libs (`assets/npu_llm_qnn.zip`) unpack into
- *   `filesDir/npu_llm_runtime` (completely isolated from Nightmare's `qnnruntime`),
- *   wiping any stale libs whenever [RUNTIME_VERSION] changes.
+ * - Matched multi-arch (V68/V69/V73/V75/V79/V81) QNN runtime `.so` libs
+ *   (`assets/npu_llm_qnn.zip`) unpack into `filesDir/npu_llm_runtime`
+ *   (completely isolated from Nightmare's `qnnruntime`), wiping any stale libs
+ *   whenever [RUNTIME_VERSION] changes.
  * - Model `.pte` + `tokenizer.json` bundles live in
  *   `/storage/emulated/0/Download/PrivateLM/npu_llm`.
  */
@@ -47,17 +48,20 @@ class NpuLlmPlugin(
         private const val QNN_ASSET_ZIP = "npu_llm_qnn.zip"
         private const val RUNTIME_DIR = "npu_llm_runtime"
         private const val RUNTIME_MARKER = ".runtime_version"
-        private const val RUNTIME_VERSION = "qairt-2.44.0.260225-et-a1430ab-v73-1"
+        private const val RUNTIME_VERSION = "qairt-2.44.0.260225-et-a1430ab-v68-v81-1"
         private const val WORK_DIR = "npu_llm_work"
-        private val REQUIRED_RUNTIME_FILES = listOf(
-            "libQnnHtp.so",
-            "libQnnHtpPrepare.so",
-            "libQnnHtpV73CalculatorStub.so",
-            "libQnnHtpV73Skel.so",
-            "libQnnHtpV73Stub.so",
-            "libQnnSystem.so",
-            "libqnn_executorch_backend.so",
-        )
+        private val SUPPORTED_ARCHES = listOf(68, 69, 73, 75, 79, 81)
+        private val REQUIRED_RUNTIME_FILES = buildList {
+            add("libQnnHtp.so")
+            add("libQnnHtpPrepare.so")
+            add("libQnnSystem.so")
+            add("libqnn_executorch_backend.so")
+            for (arch in SUPPORTED_ARCHES) {
+                add("libQnnHtpV${arch}CalculatorStub.so")
+                add("libQnnHtpV${arch}Skel.so")
+                add("libQnnHtpV${arch}Stub.so")
+            }
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -374,6 +378,7 @@ class NpuLlmPlugin(
                                 "runnerPresent" to (runnerOk && backendOk),
                                 "runtimeReady" to qnnReady,
                                 "runtimeVersion" to RUNTIME_VERSION,
+                                "supportedArches" to SUPPORTED_ARCHES,
                                 "recommendedRepo" to recommendedRepoForSoc(caps.soc, caps.arch, maxVtcm),
                                 "searchRoots" to searchRoots().map { it.absolutePath },
                             )
