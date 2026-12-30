@@ -1,218 +1,214 @@
-# localnpuAi
+<p align="center">
+  <img src="assets/icons/appicon.png" width="96" alt="localnpuAi app icon" />
+</p>
 
-A cross-platform Flutter AI client built with Qualcomm Hexagon V73 NPU support (ExecuTorch QNN `.pte` LLMs + Nightmare Mobile Stable Diffusion / DiT) alongside local GGUF (CPU/Vulkan) and cloud API inference.
+<h1 align="center">localnpuAi</h1>
 
-> **Forked & adapted from [PrivateLM (`cross-platform-llm-client`)](https://github.com/orailnoor/cross-platform-llm-client) by @orailnoor.** See [Acknowledgments & Credits](#acknowledgments--credits) below for full attribution.
+<p align="center">
+  On-device Android AI client featuring <strong>dual Qualcomm Hexagon NPU engines</strong><br />
+  (ExecuTorch QNN <code>.pte</code> LLMs + Nightmare Mobile SD/DiT <code>.zip</code> image generation),<br />
+  plus local <strong>GGUF</strong> (CPU/Vulkan) and <strong>LiteRT-LM</strong> runtimes.
+</p>
 
-![Image generation tested on Moto G71 (Snapdragon), Oneplus 10r (Mediatek), Pixel 6A (Tensor), Poco F1 (Snapdragon), Samsung s23 (Snapdragon) 4 steps fast](PrivateLM.png)
-_Image generation tested on Moto G71 (Snapdragon), Oneplus 10r (Mediatek), Pixel 6A (Tensor), Poco F1 (Snapdragon), Samsung s23 (Snapdragon) 4 steps fast_
-
-![Generated on pixel 6 with 20 step](IMG_2390.png)
-_Generated on pixel 6 with 20 step_
-
----
-
-## What It Does
-
-- **Local Inference on Android** — Download and run GGUF models directly on your phone using GPU-accelerated inference (Vulkan). No internet required after download.
-- **Cloud API Fallback** — Seamlessly switch to OpenAI, Anthropic, Google Gemini, or Kimi (Moonshot AI) when you need more power or are on unsupported platforms.
-- **Multimodal Chat** — Send text and images in conversations. Vision support works with both local models (Qwen2-VL) and cloud providers.
-- **Persistent Sessions** — All chats and settings are stored locally via Hive. Nothing leaves your device unless you explicitly choose cloud mode.
-- **Background Services** — Firebase Cloud Messaging integration for push updates and background task handling.
-- **Smart Auto-Configuration** — On first launch, the app detects your device's RAM and recommends optimal context size and token limits automatically.
-- **Task Management (in development)** — A task view for structured, multi-step AI workflows is being built. It is not available in the app yet.
+> **Fork Notice:** `localnpuAi` is an independent Android-first fork of [PrivateLM (`cross-platform-llm-client`)](https://github.com/orailnoor/cross-platform-llm-client) by **@orailnoor**. Existing package IDs, MethodChannels, and public storage folders are preserved so in-place updates keep your downloaded models and chat history intact. See [Credits & Attribution](#credits--attribution) for the full list of upstream projects.
 
 ---
 
-## Technical Architecture
+## Highlights
 
-### Stack
+- **Hexagon NPU LLM Engine (`com.privatelm/npu_llm`)** — Runs precompiled ExecuTorch QNN `.pte` language models through a bundled `qnn_llama_runner` (ExecuTorch `a1430ab` / `1.8.0`) and matched QAIRT `v2.44.0.260225` runtime libraries spanning **Hexagon V68 · V69 · V73 · V75 · V79 · V81** (Snapdragon 888 through 8 Elite Gen 5).
+- **Hexagon NPU Image Generation (`com.privatelm/nightmare_sd`)** — Integrates Nightmare Mobile's QNN `.zip` Stable Diffusion and DiT backend with `/imagine` prompts and an inline Chat image drawer.
+- **Additional Local Runtimes** — Supports GGUF models on CPU/Vulkan (`llama_flutter_android`), LiteRT-LM models (`flutter_litert_lm`), and `stable-diffusion.cpp` (`sd_flutter_android`), alongside Hive-backed local persistence and optional cloud API providers.
+- **iOS 26 Liquid Glass UI** — Redesigned interface (`lib/core/theme.dart`, `lib/core/ui.dart`, `lib/views/home_view.dart`) with Light / Dark / System **Appearance**, hardware-aware NPU details under **Settings → GGUF, LiteRT & .pte**, and a streamlined **About** screen containing only **Device** and **Logs**.
 
-- **Framework:** Flutter 3.x (Dart >=3.3.0)
-- **State Management:** GetX
-- **Local Storage:** Hive
-- **Networking:** Dio + `package:http`
-- **Background Execution:** `flutter_background_service` + `flutter_local_notifications`
-- **Push Notifications:** Firebase Core + Firebase Messaging
+---
 
-### Inference Pipeline
+## Verified Benchmark & VTCM Compatibility
 
+Tested on **Realme GT 6** (`SM8635` / Snapdragon 8s Gen 3 / Hexagon V73 / **4 MB VTCM**):
+
+| Metric | Measured Value |
+| --- | --- |
+| Model bundle | `hybrid_llama_qnn.pte` (Qwen3-0.6B) |
+| Context / prefill | `max_context_len = 512`, `prefill_ar_len = 64` (max prompt `448` tokens) |
+| Decode throughput | **~32–34 tok/s** |
+| Peak memory (RSS) | **~690 MiB** |
+| Runtime pack | `qairt-2.44.0.260225-et-a1430ab-v68-v81-1` (22 entries in `assets/npu_llm_qnn.zip`) |
+
+> **Important — VTCM Size Must Match Your SoC:**  
+> Precompiled `.pte` QNN bundles are bound to both **Hexagon architecture** and **VTCM memory budget**. For example, `SM8450` (V69) and `SM8550` (V73) both use **8 MB VTCM** and will **not** load on `SM8635`'s **4 MB VTCM**. `NpuLlmPlugin` checks hardware compatibility and surfaces explicit VTCM vs. architecture errors (including `QnnDsp <E>` diagnostics).
+
+### Supported Hexagon Architectures (`DeviceProbe` / `NpuLlmPlugin`)
+
+| SoC Family | Marketing Name | Hexagon Arch | VTCM | `.pte` LLM Runtime |
+| --- | --- | :---: | :---: | :---: |
+| `SM8350` | Snapdragon 888 / 888+ | V68 | — | Bundled (`v2.44.0.260225`) |
+| `SM8450` / `SM8475` | Snapdragon 8 Gen 1 / 8+ Gen 1 | V69 | 8 MB | Bundled (`v2.44.0.260225`) |
+| `SM8550` / `QCS8550` / `QCM8550` | Snapdragon 8 Gen 2 | V73 | 8 MB | Bundled (`v2.44.0.260225`) |
+| `SM8635` | Snapdragon 8s Gen 3 | V73 | **4 MB** | Bundled (`v2.44.0.260225`) |
+| `SM8735` | Snapdragon 8s Gen 4 | V73 | 8 MB | Bundled (`v2.44.0.260225`) |
+| `SM7675` | Snapdragon 7+ Gen 3 | V73 | — | Bundled (`v2.44.0.260225`) |
+| `SM8650` | Snapdragon 8 Gen 3 | V75 | 8 MB | Bundled (`v2.44.0.260225`) |
+| `SM8750` | Snapdragon 8 Elite | V79 | 8 MB | Bundled (`v2.44.0.260225`) |
+| `SM8850` / `SM8845` | Snapdragon 8 Elite Gen 5 / 8 Gen 5 | V81 | 8 MB | Bundled (`v2.44.0.260225`) |
+
+`SM8975` (V85) is also listed in Nightmare SD's `QnnPack` for on-demand QAIRT 2.51 runtime download.
+
+---
+
+## Architecture & Runtime Isolation
+
+```mermaid
+flowchart TD
+    UI["Flutter UI (Liquid Glass)<br/>home_view · chat_view · model_view · settings_view"]
+    SVC["Dart Services<br/>NpuLlmService · NightmareSdService · InferenceService"]
+    NPULLM["NpuLlmPlugin.kt<br/>com.privatelm/npu_llm (+ /stream)"]
+    NSD["NightmareSdPlugin.kt<br/>com.privatelm/nightmare_sd (+ /progress)"]
+    PLUGINS["Local Flutter Plugins<br/>llama_flutter_android · flutter_litert_lm · sd_flutter_android"]
+    RT_LLM["ExecuTorch a1430ab qnn_llama_runner<br/>filesDir/npu_llm_runtime (QAIRT v2.44.0.260225)"]
+    RT_SD["Nightmare Mobile BackendProcess<br/>libstable_diffusion_core.so · foxlet-release.aar (QAIRT 2.51)"]
+    MODELS["Public Model Storage<br/>/storage/emulated/0/Download/PrivateLM/{llm,npu_llm,sd_models}"]
+
+    UI --> SVC
+    SVC --> NPULLM
+    SVC --> NSD
+    SVC --> PLUGINS
+    NPULLM --> RT_LLM
+    NSD --> RT_SD
+    RT_LLM --> MODELS
+    RT_SD --> MODELS
+    PLUGINS --> MODELS
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                        UI Layer                              │
-│   ChatView / ModelView / ServerView / SettingsView          │
-└──────────────────────────┬──────────────────────────────────┘
-                           │
-┌──────────────────────────▼──────────────────────────────────┐
-│                    Controllers (GetX)                        │
-│   ChatController · TaskController · ModelController         │
-│   SettingsController · HomeController                       │
-└──────────────────────────┬──────────────────────────────────┘
-                           │
-┌──────────────────────────▼──────────────────────────────────┐
-│                      Services                                │
-│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────┐ │
-│  │ InferenceService│  │  CloudService   │  │DownloadSvc  │ │
-│  │  (local GGUF)   │  │ (OpenAI/Claude/ │  │ (model dl)  │ │
-│  │                 │  │  Gemini/Kimi)   │  │             │ │
-│  └─────────────────┘  └─────────────────┘  └─────────────┘ │
-│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────┐ │
-│  │  HiveService    │  │ DeviceInfoSvc   │  │ExecutionSvc │ │
-│  │  ( persistence) │  │  (RAM/GPU tier) │  │ (bg tasks)  │ │
-│  └─────────────────┘  └─────────────────┘  └─────────────┘ │
-└─────────────────────────────────────────────────────────────┘
-```
 
-### Local Inference (Android)
+### Dual NPU Engine Details
 
-The app uses `llama_flutter_android`, a custom Flutter plugin wrapping `llama.cpp` for ARM64 devices. At runtime it:
+1. **NPU LLM (`android/app/src/main/kotlin/com/orailnoor/privatelm/npu/NpuLlmPlugin.kt`)**
+   - Uses `libqnn_llama_runner.so` & `libqnn_executorch_backend.so` from `nativeLibraryDir` (SELinux execute-safe under Android W^X).
+   - Unpacks the 22-entry `assets/npu_llm_qnn.zip` (`V68–V81` stubs/skels/calculators + `libQnnHtp.so`, `libQnnHtpPrepare.so`, `libQnnSystem.so`, `libqnn_executorch_backend.so`) into `filesDir/npu_llm_runtime` with `chmod 755` and a `.runtime_version` stale-wipe marker (`qairt-2.44.0.260225-et-a1430ab-v68-v81-1`).
+   - Sets isolated `LD_LIBRARY_PATH` and `;`-separated `ADSP_LIBRARY_PATH` starting with `filesDir/npu_llm_runtime` — intentionally separate from Nightmare SD's `qnnruntime`.
+   - Omits `--kv_updater` (not supported by the `a1430ab` runner), cleans `<|im_start|>assistant` markers from `outputs.txt`, and surfaces explicit VTCM / Hexagon arch errors.
+   - `libQnnHtpPrepare.so` is bundled for completeness, though it is optional for precompiled `.pte` restore-mode inference.
 
-1. **Detects GPU capabilities** via Vulkan to determine offload layers.
-2. **Selects thread count** based on device tier (ultra / high / mid / low).
-3. **Loads the GGUF model** with progress streaming.
-4. **Generates tokens** via `generateChat()` with native chat-template support (ChatML, Llama-3, Gemma, Phi).
-5. **Falls back** to manual prompt construction if native templates fail.
+2. **NPU Image Generation (`NightmareSdPlugin.kt`)**
+   - Wraps `BackendProcess.kt`, `DeviceProbe.kt`, `ModelCatalog.kt`, `QnnPack.kt`, and `UnixHttpConnection.kt` with `libstable_diffusion_core.so` and `foxlet-release.aar`.
+   - Reuses SHA-256-matching QAIRT 2.51 libraries from `nativeLibraryDir` and fetches only missing per-arch files on demand.
 
-Idle detection (5s) and hard timeouts (180s) keep the UX responsive even on underpowered hardware.
+3. **Local Plugin Backends (`local_plugins/`)**
+   - `llama_flutter_android` — `llama.cpp` GGUF inference (CPU/Vulkan) via `dependency_overrides`.
+   - `flutter_litert_lm` — Google LiteRT-LM on-device inference (CPU / OpenCL GPU / NPU).
+   - `sd_flutter_android` — Native `stable-diffusion.cpp` submodule backend.
 
-### Cloud Inference
+### Preserved Identifiers & Storage Layout
 
-`CloudService` normalizes four different API shapes into a single interface:
+These paths and identifiers stay fixed so in-place `adb install -r` upgrades preserve all user data:
 
-- **OpenAI** — standard `/v1/chat/completions`
-- **Anthropic** — Messages API with separate system param
-- **Google Gemini** — `generateContent` with inline image base64
-- **Kimi** — OpenAI-compatible endpoint from Moonshot AI
+| Item | Value |
+| --- | --- |
+| `applicationId` | `com.orailnoor.privatelm` |
+| Pub package name | `localnpuai` (`pubspec.yaml`) |
+| NPU LLM channels | `com.privatelm/npu_llm`, `com.privatelm/npu_llm/stream` |
+| NPU SD/DiT channels | `com.privatelm/nightmare_sd`, `com.privatelm/nightmare_sd/progress` |
+| GGUF / LiteRT models | `/storage/emulated/0/Download/PrivateLM/llm` |
+| NPU `.pte` LLM bundles | `/storage/emulated/0/Download/PrivateLM/npu_llm` |
+| NPU SD/DiT `.zip` models | `/storage/emulated/0/Download/PrivateLM/sd_models` |
 
-API keys are stored in Hive and never transmitted anywhere except to the provider's endpoint.
-
-### Cross-Platform Abstraction
-
-Local inference is conditionally compiled:
-
-- **Android** → `inference_android.dart` (full llama.cpp engine)
-- **Web** → `inference_stub.dart` (cloud-only, local coming soon)
-- **iOS** → `inference_android.dart` (full llama.cpp engine via Metal GPU)
-
-The `InferenceService` exposes `supportsLocalInference` so the UI can hide local-model UI on unsupported platforms.
+If All Files Access (`MANAGE_EXTERNAL_STORAGE`) is denied, `StoragePaths.kt` falls back to app-private directories (`app_flutter/models`, `app_flutter/npu_llm`, `filesDir/sd_models`). Executable `.so` libraries always stay in internal app storage (`nativeLibraryDir` / `filesDir`).
 
 ---
 
-## Supported Platforms
-
-| Platform | Local Inference | Cloud APIs | Notes                           |
-| -------- | --------------- | ---------- | ------------------------------- |
-| Android  | ✅ Yes          | ✅ Yes     | CPU offload via NEON; minSdk 28 |
-| iOS      | ✅ Yes          | ✅ Yes     | Metal GPU acceleration          |
-| Web      | ❌ No           | ✅ Yes     | Cloud-only (local coming soon)  |
-
-### iOS / iPad (Installation via AltServer)
-The iOS/iPad release is distributed as a sideloadable IPA file. Due to the RAM requirements for local models, iPad is the recommended iOS target, but it can be installed on iPhones.
-
-Here is how you can install the app using AltStore and AltServer:
-
-**Prerequisites:**
-* Ensure **AltServer** is installed and running on your Mac or Windows PC.
-* Your iOS device must be connected to the same Wi-Fi network as your computer, or connected directly via a USB cable.
-* You must have **AltStore** successfully installed on your iOS device.
-
-**Installation Steps:**
-1. **Download the IPA:** Go to the [Releases](https://github.com/orailnoor/cross-platform-llm-client/releases) page on your iOS device (using Safari) and download the latest `PrivateLM-iOS.zip` package, extract it to get the `.ipa` file.
-2. **Open in AltStore:**
-   * Locate the extracted `.ipa` file in your device's "Files" app.
-   * Tap the **Share** button and select **AltStore** from the list of apps.
-   * *Alternatively*, you can open the AltStore app, go to the **My Apps** tab, tap the **"+" (plus)** icon in the top-left corner, and select the downloaded IPA file.
-3. **Install:** AltStore will begin installing the app. You may be prompted to enter your Apple ID credentials if this is your first time.
-4. **Enable Developer Mode:** On iOS 16 and later, ensure "Developer Mode" is enabled in your device's Settings (`Settings > Privacy & Security > Developer Mode`) to launch the sideloaded app.
-5. **Launch:** Once installation is finished, PrivateLM will appear in the **My Apps** tab in AltStore and on your device's home screen!
-
-*Note: Sideloaded apps via AltStore expire after 7 days, but AltStore will attempt to automatically refresh them in the background when connected to the same Wi-Fi as your computer running AltServer.*
-
----
-
-## Build Configuration
+## Building Android (`arm64-v8a`)
 
 ### Prerequisites
 
-- Flutter SDK >=3.3.0
-- Android SDK (API 26+)
-- JDK 17
-- NDK (bundled with Android SDK)
+- **Flutter SDK** `3.x` (Dart `>=3.3.0 <4.0.0`)
+- **Android SDK** (`minSdk 28`, AGP `9.1.1`, Kotlin `2.4.10`, Java `17` compile target)
+  - Install **`ndk;29.0.14206865`** and **`cmake;3.22.1`** via `sdkmanager`.
+  - Gradle auto-installs `ndk;28.2.13676358` and `build-tools;36.0.0` if required by plugin subprojects.
+  - The NDK's bundled `glslc` compiles Vulkan shaders for `libggml-vulkan.so` — no standalone `shaderc` install is needed.
+- **Prebuilt NPU binary archive** (`privatelm-npu-binaries.zip`) — intentionally excluded from Git to keep the repository lightweight. Extracting it into the repo root restores:
+  - `android/app/libs/foxlet-release.aar`
+  - `android/app/src/main/assets/npu_llm_qnn.zip` (22 entries)
+  - `ditlibs/`, `npu/`, and `android/app/src/main/jniLibs/arm64-v8a/*.so`
+- **Consistent signing key** — configure `android/key.properties` (from `android/key.properties.example`), or place your debug keystore at `~/.android/debug.keystore` and set `PRIVATELM_ALLOW_DEBUG_RELEASE_SIGNING=true` for personal builds. Never commit keystore files or `key.properties`.
 
-### Android
+### Linux / macOS (bash)
 
 ```bash
+# 1. Initialize nested submodules (stable-diffusion.cpp -> ggml, libwebm, libwebp, sdcpp-webui)
+git submodule update --init --recursive
+
+# 2. Extract prebuilt NPU binaries into the repository root
+unzip -o /path/to/privatelm-npu-binaries.zip -d .
+
+# 3. Fetch Dart/Flutter dependencies
 flutter pub get
-flutter build apk --debug
+# If Flutter 3.50+ auto-adds platform globs to analysis_options.yaml, revert it:
+git checkout -- analysis_options.yaml
+
+# 4. Build arm64-v8a release APK (using debug keystore for local testing)
+PRIVATELM_ALLOW_DEBUG_RELEASE_SIGNING=true flutter build apk --release --split-per-abi
 ```
 
-Release APKs require a stable signing key. Copy
-`android/key.properties.example` to `android/key.properties`, fill in the
-keystore values, and keep both the key and its backup. Android accepts an APK
-upgrade only when it is signed with the same key as the installed APK.
-
-```bash
-cp android/key.properties.example android/key.properties
-flutter build apk --release --split-per-abi
-```
-
-Never rotate the signing key between GitHub releases. The per-ABI APKs must
-also keep increasing the build number in `pubspec.yaml`.
-
-### iOS
-
-```bash
-flutter pub get
-cd ios
-pod install
-flutter build ios
-```
-
-### Web
-
-```bash
-flutter pub get
-flutter build web --release
-```
-
----
-
-## localnpuAi — Hexagon V73 NPU Fork (SM8635 / Realme GT 6)
-
-This fork extends [PrivateLM](https://github.com/orailnoor/cross-platform-llm-client) with dual Qualcomm Hexagon NPU engines in a single Android APK:
-
-- **NPU LLM Inference (`com.privatelm/npu_llm`)** — Runs precompiled ExecuTorch QNN `.pte` bundles (such as `hybrid_llama_qnn.pte` for Qwen3-0.6B on SM8635 / Hexagon V73 / 4 MB VTCM) via bundled `qnn_llama_runner` (ExecuTorch `a1430ab` / `1.8.0` + matched QAIRT `v2.44.0.260225` V73 runtime libs). Includes VTCM & Hexagon architecture guardrails, explicit `QnnDsp <E>` diagnostics, context-budgeted prompt history, and live `tok/s` reporting (`Ready · NPU · PTE`).
-- **NPU Image Generation (`com.privatelm/nightmare_sd`)** — Integrates Nightmare Mobile's Hexagon V73 Stable Diffusion / DiT engine with `/imagine` and an inline NPU image drawer.
-- **Public Storage Layout** — Stores downloadable/imported models under `/storage/emulated/0/Download/PrivateLM/{llm,npu_llm,sd_models}` while keeping executable QNN runtime `.so` libraries in internal app storage.
-
-### Restoring Large Prebuilt Binaries
-
-Prebuilt NPU binaries (`privatelm-npu-binaries.zip`) and signing keys are intentionally excluded from Git to keep the repo lightweight and stay well below GitHub's 100 MB file limit. Extract `privatelm-npu-binaries.zip` into the repository root before building:
+### Windows (PowerShell)
 
 ```powershell
-Expand-Archive -Path privatelm-npu-binaries.zip -DestinationPath . -Force
+# 1. Initialize nested submodules (stable-diffusion.cpp -> ggml, libwebm, libwebp, sdcpp-webui)
+git submodule update --init --recursive
+
+# 2. Extract prebuilt NPU binaries into the repository root
+Expand-Archive -Path C:\path\to\privatelm-npu-binaries.zip -DestinationPath . -Force
+
+# 3. Fetch Dart/Flutter dependencies
 flutter pub get
+# If Flutter 3.50+ auto-adds platform globs to analysis_options.yaml, revert it:
+git checkout -- analysis_options.yaml
+
+# 4. Build arm64-v8a release APK (using debug keystore for local testing)
 $env:PRIVATELM_ALLOW_DEBUG_RELEASE_SIGNING = "true"
 flutter build apk --release --split-per-abi
 ```
 
+### Output & Device Install
+
+The verified baseline output is:
+
+```
+build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+```
+
+- Size: **~164.4 MB** (`156.8 MiB`)
+- Bundled NPU LLM archive: `assets/npu_llm_qnn.zip` (22 entries)
+- Native libraries: 30 `.so` files in `lib/arm64-v8a/`
+
+Install in place without wiping models or chats, and inspect NPU logs over USB:
+
+```bash
+adb install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+adb logcat -s NpuLlmPlugin NightmareSdPlugin
+```
+
+> Release builds fail by default if neither `android/key.properties` nor `PRIVATELM_ALLOW_DEBUG_RELEASE_SIGNING=true` is set. Android requires the same signing certificate across upgrades to allow `adb install -r`.
+
 ---
 
-## Acknowledgments & Credits
+## Credits & Attribution
 
-This fork builds upon the open-source work of the following authors and projects:
+`localnpuAi` builds directly on the work of these open-source authors and projects:
 
-- **[PrivateLM (`cross-platform-llm-client`)](https://github.com/orailnoor/cross-platform-llm-client)** by **@orailnoor** — The base cross-platform Flutter LLM client, UI, Hive persistence, and cloud/local inference architecture (MIT License).
-- **[Nightmare Mobile](https://github.com/AbrahamPaulJ/nightmare-mobile)** by **@AbrahamPaulJ** — Hexagon V73 NPU Stable Diffusion / DiT backend (`DeviceProbe`, `BackendProcess`, `ModelCatalog`, `QnnPack`, `UnixHttpConnection`, `libstable_diffusion_core.so`, and `foxlet-release.aar`).
-- **[snapdragon-npu-llm](https://github.com/avisre/snapdragon-npu-llm)** by **@avisre** — ExecuTorch QNN `qnn_llama_runner` integration approach and Qualcomm Hexagon NPU LLM documentation.
+- **[PrivateLM (`cross-platform-llm-client`)](https://github.com/orailnoor/cross-platform-llm-client)** by **@orailnoor** — Upstream Flutter AI client, Hive persistence, cloud API abstractions, and base local inference architecture (MIT License).
+- **[Nightmare Mobile](https://github.com/AbrahamPaulJ/nightmare-mobile)** by **@AbrahamPaulJ** — Qualcomm Hexagon NPU Stable Diffusion / DiT backend (`DeviceProbe`, `BackendProcess`, `ModelCatalog`, `QnnPack`, `UnixHttpConnection`, `libstable_diffusion_core.so`, and `foxlet-release.aar`).
+- **[snapdragon-npu-llm](https://github.com/avisre/snapdragon-npu-llm)** by **@avisre** — ExecuTorch QNN `qnn_llama_runner` integration pattern and Hexagon NPU LLM documentation.
 - **@K9FxNa** (Hugging Face) — Reference ExecuTorch QNN `.pte` model bundles (`K9FxNa/Qwen3-0.6B-SM8550-Hybrid`, `K9FxNa/Qwen3-0.6B-SM8450-Hybrid`).
 - **[Llama-Flutter (`llama_flutter_android`)](https://github.com/dragneel2074/Llama-Flutter)** by **@dragneel2074** — Android Flutter plugin wrapping `llama.cpp` for local GGUF CPU/Vulkan inference (MIT License).
 - **[llama.cpp](https://github.com/ggml-org/llama.cpp)** by **ggml-org** — Core GGUF inference engine.
-- **[PyTorch ExecuTorch](https://github.com/pytorch/executorch)** (`a1430ab` / `1.8.0`) & **Qualcomm AI Runtime (QAIRT)** (`v2.44.0.260225` / `2.51`) — On-device NPU graph compilation and Hexagon HTP runtime.
+- **[PyTorch ExecuTorch](https://github.com/pytorch/executorch)** (`a1430ab` / `1.8.0`) — On-device LLM compilation and `qnn_llama_runner`.
+- **Qualcomm AI Runtime (QAIRT)** (`v2.44.0.260225` & `2.51`) — Hexagon HTP runtime libraries and DSP execution stack.
 - **[locally-uncensored](https://github.com/PurpleDoubleD/locally-uncensored)** by **@PurpleDoubleD** — Companion local AI project explored alongside this build.
+- **[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)** by **@leejet** — Native C/C++ Stable Diffusion engine submodule in `local_plugins/sd_flutter_android`.
+- **[flutter_litert_lm](https://github.com/songhieu/flutter_litert_lm)** by **@songhieu** — Local Flutter plugin for Google's LiteRT-LM runtime.
 
 ---
 
 ## License
 
-MIT — see [LICENSE](./LICENSE) for details.
+MIT — see [LICENSE](./LICENSE).
