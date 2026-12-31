@@ -1,0 +1,189 @@
+name: Build Android APK (arm64-v8a)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "lib/**"
+      - "assets/**"
+      - "android/**"
+      - "local_plugins/**"
+      - "pubspec.yaml"
+      - "pubspec.lock"
+      - "scripts/fetch_npu_binaries.sh"
+      - ".github/workflows/build-apk.yml"
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build arm64-v8a Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
+      artifact_name: ${{ steps.signing.outputs.artifact_name }}
+
+    steps:
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter 3.50.0
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.0"
+          channel: stable
+          cache: true
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android NDK 29, CMake 3.22.1, and SDK platforms
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME || env.ANDROID_SDK_ROOT || '/usr/local/lib/android/sdk' }}
+        run: |
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "${SDKMANAGER}" --licenses >/dev/null || true
+          "${SDKMANAGER}" \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;29.0.14206865" \
+            "cmake;3.22.1"
+
+      - name: Fetch and verify prebuilt NPU binaries
+        run: ./scripts/fetch_npu_binaries.sh
+
+      - name: Fetch Dart/Flutter dependencies
+        run: |
+          flutter pub get
+          git checkout -- analysis_options.yaml
+
+      - name: Configure Android signing
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/localnpuai-release.jks"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 -d > "${KEYSTORE_PATH}"
+            chmod 600 "${KEYSTORE_PATH}"
+            {
+              echo "storeFile=${KEYSTORE_PATH}"
+              echo "storePassword=${ANDROID_KEYSTORE_PASSWORD}"
+              echo "keyAlias=${ANDROID_KEY_ALIAS}"
+              echo "keyPassword=${ANDROID_KEY_PASSWORD}"
+            } > android/key.properties
+            chmod 600 android/key.properties
+            echo "signed=true" >> "${GITHUB_OUTPUT}"
+            echo "artifact_name=localnpuAi-arm64-v8a-release" >> "${GITHUB_OUTPUT}"
+            echo "Configured dedicated release keystore signing."
+          else
+            echo "PRIVATELM_ALLOW_DEBUG_RELEASE_SIGNING=true" >> "${GITHUB_ENV}"
+            echo "signed=false" >> "${GITHUB_OUTPUT}"
+            echo "artifact_name=localnpuAi-arm64-v8a-debugsigned" >> "${GITHUB_OUTPUT}"
+            echo "::warning::Release signing secrets are not set; building a debug-signed APK for testing only (do not publish)."
+          fi
+
+      - name: Build arm64-v8a release APK
+        run: flutter build apk --release --target-platform android-arm64 --split-per-abi --no-pub
+
+      - name: Verify APK contents and generate SHA-256
+        run: |
+          APK="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          test -f "${APK}"
+          ls -lh "${APK}"
+          sha256sum "${APK}" | tee "${APK}.sha256"
+
+          # Verify embedded npu_llm_qnn.zip entry count and arm64-v8a native libs
+          python3 - <<'PY'
+          import io, zipfile
+          apk = "build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          with zipfile.ZipFile(apk) as z:
+              names = z.namelist()
+              so_files = [n for n in names if n.startswith("lib/arm64-v8a/") and n.endswith(".so")]
+              print(f"lib/arm64-v8a/*.so count: {len(so_files)}")
+              qnn_entry = "assets/flutter_assets/assets/npu_llm_qnn.zip"
+              alt_entry = "assets/npu_llm_qnn.zip"
+              entry = alt_entry if alt_entry in names else qnn_entry
+              assert entry in names, "npu_llm_qnn.zip missing from APK!"
+              with zipfile.ZipFile(io.BytesIO(z.read(entry))) as nz:
+                  count = len(nz.namelist())
+                  print(f"{entry} entries: {count}")
+                  assert count == 22, f"Expected 22 entries in npu_llm_qnn.zip, got {count}"
+          PY
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.signing.outputs.artifact_name }}
+          path: |
+            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove temporary signing credentials
+        if: always()
+        run: |
+          rm -f android/key.properties "${RUNNER_TEMP}/localnpuai-release.jks"
+
+  release:
+    name: Publish Signed APK to GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download signed APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: dist
+
+      - name: Attach APK and checksum to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if gh release view "${TAG}" -R "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              dist/app-arm64-v8a-release.apk \
+              dist/app-arm64-v8a-release.apk.sha256 \
+              -R "${REPO}" --clobber
+          else
+            gh release create "${TAG}" \
+              dist/app-arm64-v8a-release.apk \
+              dist/app-arm64-v8a-release.apk.sha256 \
+              -R "${REPO}" \
+              --title "localnpuAi ${TAG}" \
+              --generate-notes
+          fi

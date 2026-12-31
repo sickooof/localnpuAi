@@ -194,6 +194,18 @@ adb logcat -s NpuLlmPlugin NightmareSdPlugin
 
 > Release builds fail by default if neither `android/key.properties` nor `PRIVATELM_ALLOW_DEBUG_RELEASE_SIGNING=true` is set. Android requires the same signing certificate across upgrades to allow `adb install -r`.
 
+### GitHub Actions (Cloud Builds & Releases)
+
+[`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml) builds and verifies `app-arm64-v8a-release.apk` automatically on `ubuntu-latest` (on manual **Run workflow**, `v*` tag pushes, or `main` pushes touching app/native/build files):
+
+- Automatically initializes submodules, runs `./scripts/fetch_npu_binaries.sh`, verifies the APK contains 22 entries in `assets/npu_llm_qnn.zip`, and uploads the APK + `.sha256` checksum as a workflow artifact.
+- Configure these four repository secrets (**Settings → Secrets and variables → Actions**) for signed release builds:
+  - `ANDROID_KEYSTORE_BASE64` — base64-encoded `.jks` keystore (`base64 -w0 localnpuai-release.jks`)
+  - `ANDROID_KEYSTORE_PASSWORD`
+  - `ANDROID_KEY_ALIAS`
+  - `ANDROID_KEY_PASSWORD`
+- Pushing a **`v*`** tag (e.g., `v1.0.8`) with those secrets set automatically publishes the signed APK and checksum to a GitHub Release. Without secrets (e.g., on forks), the workflow still builds a clearly labeled debug-signed test artifact and never publishes it as a release.
+
 ---
 
 ## Credits & Attribution
