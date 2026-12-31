@@ -125,10 +125,13 @@ If All Files Access (`MANAGE_EXTERNAL_STORAGE`) is denied, `StoragePaths.kt` fal
   - Install **`ndk;29.0.14206865`** and **`cmake;3.22.1`** via `sdkmanager`.
   - Gradle auto-installs `ndk;28.2.13676358` and `build-tools;36.0.0` if required by plugin subprojects.
   - The NDK's bundled `glslc` compiles Vulkan shaders for `libggml-vulkan.so` — no standalone `shaderc` install is needed.
-- **Prebuilt NPU binary archive** (`privatelm-npu-binaries.zip`) — intentionally excluded from Git to keep the repository lightweight. Extracting it into the repo root restores:
+- **Prebuilt NPU binary archive** (`privatelm-npu-binaries.zip`, `~94 MB`) — hosted on the [`npu-binaries-v1` GitHub Release](https://github.com/sickooof/localnpuAi/releases/tag/npu-binaries-v1) (kept out of Git history so clones stay lightweight). Both helper scripts download, verify its SHA-256 checksum, and extract:
   - `android/app/libs/foxlet-release.aar`
   - `android/app/src/main/assets/npu_llm_qnn.zip` (22 entries)
-  - `ditlibs/`, `npu/`, and `android/app/src/main/jniLibs/arm64-v8a/*.so`
+  - `android/app/src/main/assets/ditlibs/` and `android/app/src/main/assets/npu/`
+  - `android/app/src/main/jniLibs/arm64-v8a/*.so` (`libqnn_llama_runner.so`, `libqnn_executorch_backend.so`, `libstable_diffusion_core.so`, `libomp.so`)
+  - *Note:* GGUF (CPU/Vulkan), LiteRT-LM, and cloud API features work even without the NPU pack. The two Hexagon NPU engines require it.
+  - *Licensing:* The archive contains third-party compiled binaries (Qualcomm QAIRT `v2.44.0.260225`, PyTorch ExecuTorch `a1430ab`, and Nightmare Mobile artifacts) subject to their respective upstream terms.
 - **Consistent signing key** — configure `android/key.properties` (from `android/key.properties.example`), or place your debug keystore at `~/.android/debug.keystore` and set `PRIVATELM_ALLOW_DEBUG_RELEASE_SIGNING=true` for personal builds. Never commit keystore files or `key.properties`.
 
 ### Linux / macOS (bash)
@@ -137,8 +140,9 @@ If All Files Access (`MANAGE_EXTERNAL_STORAGE`) is denied, `StoragePaths.kt` fal
 # 1. Initialize nested submodules (stable-diffusion.cpp -> ggml, libwebm, libwebp, sdcpp-webui)
 git submodule update --init --recursive
 
-# 2. Extract prebuilt NPU binaries into the repository root
-unzip -o /path/to/privatelm-npu-binaries.zip -d .
+# 2. Download, SHA-256 verify, and extract prebuilt NPU binaries
+./scripts/fetch_npu_binaries.sh
+# (Or pass a local copy: ./scripts/fetch_npu_binaries.sh /path/to/privatelm-npu-binaries.zip)
 
 # 3. Fetch Dart/Flutter dependencies
 flutter pub get
@@ -146,7 +150,7 @@ flutter pub get
 git checkout -- analysis_options.yaml
 
 # 4. Build arm64-v8a release APK (using debug keystore for local testing)
-PRIVATELM_ALLOW_DEBUG_RELEASE_SIGNING=true flutter build apk --release --split-per-abi
+PRIVATELM_ALLOW_DEBUG_RELEASE_SIGNING=true flutter build apk --release --split-per-abi --no-pub
 ```
 
 ### Windows (PowerShell)
@@ -155,8 +159,9 @@ PRIVATELM_ALLOW_DEBUG_RELEASE_SIGNING=true flutter build apk --release --split-p
 # 1. Initialize nested submodules (stable-diffusion.cpp -> ggml, libwebm, libwebp, sdcpp-webui)
 git submodule update --init --recursive
 
-# 2. Extract prebuilt NPU binaries into the repository root
-Expand-Archive -Path C:\path\to\privatelm-npu-binaries.zip -DestinationPath . -Force
+# 2. Download, SHA-256 verify, and extract prebuilt NPU binaries
+.\scripts\fetch_npu_binaries.ps1
+# (Or pass a local copy: .\scripts\fetch_npu_binaries.ps1 -ArchivePath C:\path\to\privatelm-npu-binaries.zip)
 
 # 3. Fetch Dart/Flutter dependencies
 flutter pub get
@@ -165,7 +170,7 @@ git checkout -- analysis_options.yaml
 
 # 4. Build arm64-v8a release APK (using debug keystore for local testing)
 $env:PRIVATELM_ALLOW_DEBUG_RELEASE_SIGNING = "true"
-flutter build apk --release --split-per-abi
+flutter build apk --release --split-per-abi --no-pub
 ```
 
 ### Output & Device Install

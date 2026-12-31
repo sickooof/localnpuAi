@@ -95,7 +95,7 @@ local_plugins/llama_flutter_android/ios/llama_ios/*
 # Generated Android build report
 android/build/
 
-# Prebuilt Hexagon NPU / QNN / ExecuTorch binaries (stored externally in Google Drive backup)
+# Prebuilt Hexagon NPU / QNN / ExecuTorch binaries (fetched via scripts/fetch_npu_binaries.{sh,ps1})
 android/app/libs/*.aar
 android/app/src/main/assets/npu_llm_qnn.zip
 android/app/src/main/assets/ditlibs/
